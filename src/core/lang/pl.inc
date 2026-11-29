@@ -706,5 +706,7 @@ Screen saver	Wygaszacz ekranu
 Dim	Przyciemnij
 Black (OLED)	Czarny (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Czarny wyłącza ekran poza małym zegarem, który co minutę zmienia miejsce, by nic nie wypalało się na OLED
+Listen again	Posłuchaj ponownie
+Because you listened to 	Bo słuchałeś: 
 )TSV"
 // clang-format on

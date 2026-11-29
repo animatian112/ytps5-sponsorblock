@@ -55,8 +55,13 @@ class TopicScreen final : public Screen
     void draw(const Context &context, Frame &frame) const override;
 
   private:
+    // YouTube's Music channel: the Music tab, which opens with rows of the
+    // viewer's own (app/music_taste.hpp).
+    static constexpr const char *kMusicChannel = "UC-9-kyTW8ZkZNDHQJ6FgpwQ";
+
     bool mine() const;
     void refresh();
+    MusicTaste *music() const;
 
     Context &context_;
     const char *id_;
@@ -68,7 +73,8 @@ class TopicScreen final : public Screen
     bool use_rows_ = false;
     bool shorts_ = false; // the Shorts section: one portrait grid
     std::uint64_t seen_revision_ = 0;
-    std::string row_more_key_; // the row (and its length) last asked to grow
+    std::uint64_t seen_music_ = 0; // MusicTaste::revision() last shown
+    std::string row_more_key_;     // the row (and its length) last asked to grow
     bool more_requested_ = false;
     float clock_ = 0.0f;
 };

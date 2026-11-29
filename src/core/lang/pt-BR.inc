@@ -704,5 +704,7 @@ Screen saver	Proteção de tela
 Dim	Escurecer
 Black (OLED)	Preto (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Preto apaga a tela, exceto um pequeno relógio que muda de lugar a cada minuto, para nada ficar fixo numa tela OLED
+Listen again	Ouvir de novo
+Because you listened to 	Porque você ouviu 
 )TSV"
 // clang-format on

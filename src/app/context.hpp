@@ -91,6 +91,8 @@ struct Remote
     int state = -1;
 };
 
+class MusicTaste;
+
 struct Context
 {
     const ui::Fonts &fonts;
@@ -146,6 +148,8 @@ struct Context
     // The viewer's channel groups (Subscriptions shows one group's videos);
     // the app owns them and stores them after every edit. Null: none (tests).
     const ChannelGroups *channel_groups = nullptr;
+    // Songs played, for the Music tab's own rows (null: none).
+    MusicTaste *music = nullptr;
 };
 
 } // namespace hui::app

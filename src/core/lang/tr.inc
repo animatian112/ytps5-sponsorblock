@@ -711,5 +711,7 @@ Screen saver	Ekran koruyucu
 Dim	Karart
 Black (OLED)	Siyah (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Siyah, her dakika yer değiştiren küçük bir saat dışında ekranı kapatır; OLED ekranda hiçbir şey sabit kalmaz
+Listen again	Tekrar dinle
+Because you listened to 	Dinlediğin için: 
 )TSV"
 // clang-format on

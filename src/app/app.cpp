@@ -142,6 +142,12 @@ App::App(const ui::Fonts &fonts, Settings settings, std::string data_root, gfx::
     load_pins();
     load_channel_groups();
     context_.channel_groups = &channel_groups_;
+    {
+        std::string data;
+        if (!data_root_.empty() && save::read_file(data_root_ + "/music.txt", &data, 256u << 10))
+            music_.parse(data);
+        context_.music = &music_;
+    }
     rebuild_rail();
     // The name prompt's keyboard (Add to new playlist, New group).
     prompt_keys_.style.theme = youtube_theme();
@@ -314,6 +320,11 @@ void App::start()
     // The region and filters before the first request, so Home is not
     // asked for twice (once more when they arrive).
     service_.set_preferences(preferences());
+    if (music_.suggestions_wanted())
+    {
+        const yt::Service::Preferences asked = preferences();
+        music_.fetch_suggestions(service_.access_token(), asked.gl, asked.hl);
+    }
     service_.start();
     // A token the user carried over in the install folder wins over nothing:
     // the sandbox copy in /download0 is tried first by the auth object itself.
@@ -1099,6 +1110,35 @@ void App::save_sb_excluded() const
     for (const std::string &id : sb_excluded_)
         data += id + '\n';
     (void)save::write_atomic(data_root_ + "/sb_excluded.txt", data);
+}
+
+// Half a minute of a song playing: noted for the Music tab's own rows.
+void App::note_music(float dt)
+{
+    const std::string &playing = context_.active_video;
+    if (playing != music_video_)
+    {
+        music_video_ = playing;
+        music_seconds_ = 0.0f;
+        music_noted_ = false;
+    }
+    if (playing.empty() || music_noted_ || context_.remote.state != 1)
+        return;
+    music_seconds_ += dt;
+    if (music_seconds_ < 30.0f)
+        return;
+    music_noted_ = true;
+    const yt::VideoView view = service_.video();
+    if (view.info.video_id != playing || !MusicTaste::is_song(view.info, music_from_tab_))
+        return;
+    yt::FeedItem item;
+    item.video_id = view.info.video_id;
+    item.title = view.info.title;
+    item.author = view.info.author;
+    item.length_s = view.info.length_s;
+    item.thumbnail_url = "https://i.ytimg.com/vi/" + view.info.video_id + "/mqdefault.jpg";
+    if (music_.note(item) && !data_root_.empty())
+        (void)save::write_atomic(data_root_ + "/music.txt", music_.serialize());
 }
 
 void App::load_channel_groups()
@@ -2004,6 +2044,7 @@ void App::update(const InputFrame &raw_input, float dt)
     apply_language();
     if (!context_.active_video.empty())
         last_video_ = context_.active_video;
+    note_music(dt);
     const InputFrame &input = gate_input(raw_input, dt);
     clock_ += dt;
     context_.settings_changed = false;
@@ -2290,7 +2331,12 @@ void App::update(const InputFrame &raw_input, float dt)
     if (ask.run_diagnostics)
         open_diagnostics();
     if (ask.open_video && !ask.video_id.empty())
+    {
         last_video_ = ask.video_id;
+        // A video opened from the Music tab counts as a song when it plays.
+        if (current_ != kPlayerScreen)
+            music_from_tab_ = current_ == static_cast<int>(kMusicScreen);
+    }
     if (ask.quit)
     {
         quit_ = true;

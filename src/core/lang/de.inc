@@ -704,5 +704,7 @@ Screen saver	Bildschirmschoner
 Dim	Abdunkeln
 Black (OLED)	Schwarz (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Schwarz schaltet den Bildschirm aus bis auf eine kleine Uhr, die jede Minute wandert, damit auf einem OLED nichts stehen bleibt
+Listen again	Nochmal hören
+Because you listened to 	Weil du das gehört hast: 
 )TSV"
 // clang-format on

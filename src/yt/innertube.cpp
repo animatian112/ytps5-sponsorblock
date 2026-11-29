@@ -2625,6 +2625,8 @@ bool parse_video_info(std::string_view json, VideoInfo *info)
         info->publish_date = string_field(micro, "publishDate");
         if (info->publish_date.empty())
             info->publish_date = string_field(micro, "uploadDate");
+        info->music = !string_field(details, "musicVideoType").empty() ||
+                      string_field(micro, "category") == "Music";
     }
     info->length_s = number_field(details, "lengthSeconds", 0.0);
     yyjson_val *live = yyjson_obj_get(details, "isLiveContent");

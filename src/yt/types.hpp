@@ -129,6 +129,9 @@ struct VideoInfo
     std::string storyboard_spec;
     std::string view_count;   // videoDetails.viewCount, digits
     std::string publish_date; // microformat publishDate ("2024-05-01..."), empty if absent
+    // A song: videoDetails.musicVideoType (YouTube Music's own types), or the
+    // microformat's category "Music".
+    bool music = false;
     std::vector<CaptionTrack> captions;
     int preroll_ads = 0;
     // std::chrono::steady_clock milliseconds when the URLs start to play:

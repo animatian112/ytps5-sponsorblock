@@ -6,6 +6,7 @@
 
 #include "app/screens.hpp"
 #include "app/glow.hpp"
+#include "app/music_taste.hpp"
 #include "app/theme.hpp"
 #include "yt/service.hpp"
 
@@ -54,8 +55,17 @@ void TopicScreen::enter()
     if (!mine() || view.state == yt::Load::idle || view.state == yt::Load::failed)
         context_.service.request_topic(browse_id_);
     seen_revision_ = 0;
+    seen_music_ = 0;
+    if (music() != nullptr)
+        music()->want_suggestions();
     grid_.enter();
     refresh();
+}
+
+// The Music tab's own rows (what the viewer listens to): null elsewhere.
+MusicTaste *TopicScreen::music() const
+{
+    return browse_id_ == kMusicChannel ? context_.music : nullptr;
 }
 
 void TopicScreen::refresh()
@@ -67,7 +77,26 @@ void TopicScreen::refresh()
         use_rows_ = false;
         return;
     }
-    const yt::FeedView view = context_.service.feed(yt::FeedKind::topic);
+    yt::FeedView view = context_.service.feed(yt::FeedKind::topic);
+    if (MusicTaste *taste = music())
+    {
+        // Above YouTube's Music channel: "Listen again" and the suggestions
+        // grown from the songs played most lately.
+        std::vector<yt::FeedItem> items = taste->rows();
+        seen_music_ = taste->revision();
+        if (!items.empty())
+        {
+            for (yt::FeedItem &item : view.items)
+            {
+                if (item.shelf.empty())
+                    item.shelf = "Music";
+            }
+            items.insert(items.end(), view.items.begin(), view.items.end());
+            view.items = std::move(items);
+            if (view.state != yt::Load::ready && view.state != yt::Load::loading)
+                view.state = yt::Load::ready; // the own rows show even if YouTube's fail
+        }
+    }
     grid_.set_items(view.items, context_);
     grid_.set_state(view.state, view.error);
     use_rows_ = !shorts_ && RowsView::shelf_count(view.items) >= 1;
@@ -96,7 +125,8 @@ void TopicScreen::update(const InputFrame &input, float dt, ui::Feedback &feedba
         return;
     }
     const std::uint64_t revision = context_.service.revision(yt::FeedKind::topic);
-    if (revision != seen_revision_)
+    const std::uint64_t music_revision = music() != nullptr ? music()->revision() : 0;
+    if (revision != seen_revision_ || music_revision != seen_music_)
     {
         seen_revision_ = revision;
         refresh();

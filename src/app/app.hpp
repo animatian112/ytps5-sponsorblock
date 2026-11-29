@@ -6,6 +6,7 @@
 #pragma once
 
 #include "app/diagnostics.hpp"
+#include "app/music_taste.hpp"
 #include "yt/log_share.hpp"
 
 #include "app/card_menu.hpp"
@@ -173,6 +174,12 @@ class App
     void load_sb_excluded();
     void save_sb_excluded() const;
     ChannelGroups channel_groups_; // <data>/channel_groups.txt
+    MusicTaste music_;             // <data>/music.txt: songs played, for the Music tab
+    std::string music_video_;      // the video music_seconds_ counts for
+    float music_seconds_ = 0.0f;
+    bool music_noted_ = false;
+    bool music_from_tab_ = false; // the playing video was opened from the Music tab
+    void note_music(float dt);
     void load_channel_groups();
     void save_channel_groups() const;
     // The videos of the section the focus is in (for Shuffle).
