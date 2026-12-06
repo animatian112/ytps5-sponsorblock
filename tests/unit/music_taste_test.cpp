@@ -72,4 +72,31 @@ TEST(MusicTaste, KnowsASong)
     EXPECT_TRUE(hui::app::MusicTaste::is_song(info, false));
 }
 
+TEST(MusicTaste, TakesTheAccountsListening)
+{
+    hui::app::MusicTaste taste;
+    std::vector<yt::FeedItem> home(3);
+    home[0].video_id = "VLRDabc";
+    home[0].title = "Mix - Some Band";
+    home[1].video_id = "v1";
+    home[1].title = "Some Band - Song (Official Video)";
+    home[1].author = "Some Band";
+    home[2].video_id = "v2";
+    home[2].title = "My vlog";
+    home[2].author = "Vlogger";
+    std::vector<yt::FeedItem> history(1);
+    history[0].video_id = "h1";
+    history[0].title = "Other";
+    history[0].author = "Artist - Topic";
+    taste.set_account_feeds(home, history);
+    const std::vector<yt::FeedItem> rows = taste.rows();
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_EQ(rows[0].video_id, "h1");
+    EXPECT_EQ(rows[0].shelf, "Listen again");
+    EXPECT_EQ(rows[1].shelf, "Your mixes");
+    EXPECT_EQ(rows[2].video_id, "v1");
+    EXPECT_EQ(rows[2].shelf, "Picked for you");
+    ASSERT_EQ(taste.seeds(3).size(), 1u);
+}
+
 } // namespace

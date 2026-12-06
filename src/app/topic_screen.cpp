@@ -57,7 +57,15 @@ void TopicScreen::enter()
     seen_revision_ = 0;
     seen_music_ = 0;
     if (music() != nullptr)
+    {
         music()->want_suggestions();
+        // The account's watch history: what it listens to on YouTube.
+        if (context_.service.signed_in() &&
+            context_.service.feed(yt::FeedKind::history).state == yt::Load::idle)
+            context_.service.request_history();
+        if (context_.service.feed(yt::FeedKind::home).state == yt::Load::idle)
+            context_.service.request_home();
+    }
     grid_.enter();
     refresh();
 }
@@ -80,10 +88,15 @@ void TopicScreen::refresh()
     yt::FeedView view = context_.service.feed(yt::FeedKind::topic);
     if (MusicTaste *taste = music())
     {
-        // Above YouTube's Music channel: "Listen again" and the suggestions
-        // grown from the songs played most lately.
+        // Above YouTube's Music channel: "Listen again", the account's Mixes
+        // and songs from its Home, and the suggestions grown from the songs
+        // played most lately.
+        if (context_.service.signed_in())
+            taste->set_account_feeds(context_.service.feed(yt::FeedKind::home).items,
+                                     context_.service.feed(yt::FeedKind::history).items);
         std::vector<yt::FeedItem> items = taste->rows();
-        seen_music_ = taste->revision();
+        seen_music_ = taste->revision() + context_.service.revision(yt::FeedKind::home) * 7919 +
+                      context_.service.revision(yt::FeedKind::history) * 104729;
         if (!items.empty())
         {
             for (yt::FeedItem &item : view.items)
@@ -125,7 +138,12 @@ void TopicScreen::update(const InputFrame &input, float dt, ui::Feedback &feedba
         return;
     }
     const std::uint64_t revision = context_.service.revision(yt::FeedKind::topic);
-    const std::uint64_t music_revision = music() != nullptr ? music()->revision() : 0;
+    // The Music tab follows the account's Home and history as they load.
+    const std::uint64_t music_revision =
+        music() != nullptr
+            ? music()->revision() + context_.service.revision(yt::FeedKind::home) * 7919 +
+                  context_.service.revision(yt::FeedKind::history) * 104729
+            : 0;
     if (revision != seen_revision_ || music_revision != seen_music_)
     {
         seen_revision_ = revision;

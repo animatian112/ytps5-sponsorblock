@@ -706,5 +706,7 @@ Black (OLED)	Zwart (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Zwart zet het scherm uit op een klein klokje na dat elke minuut verplaatst, zodat er niets op een OLED-scherm blijft staan
 Listen again	Opnieuw luisteren
 Because you listened to 	Omdat je luisterde naar 
+Your mixes	Jouw mixen
+Picked for you	Voor jou gekozen
 )TSV"
 // clang-format on

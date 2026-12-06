@@ -713,5 +713,7 @@ Black (OLED)	Чёрный (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Чёрный выключает экран, оставляя маленькие часы, которые каждую минуту переходят на новое место, чтобы на OLED ничего не выгорало
 Listen again	Слушать снова
 Because you listened to 	Потому что вы слушали: 
+Your mixes	Ваши миксы
+Picked for you	Подобрано для вас
 )TSV"
 // clang-format on

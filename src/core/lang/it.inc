@@ -706,5 +706,7 @@ Black (OLED)	Nero (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Nero spegne lo schermo tranne un piccolo orologio che si sposta ogni minuto, così nulla resta fisso su un pannello OLED
 Listen again	Ascolta di nuovo
 Because you listened to 	Perché hai ascoltato 
+Your mixes	I tuoi mix
+Picked for you	Scelti per te
 )TSV"
 // clang-format on

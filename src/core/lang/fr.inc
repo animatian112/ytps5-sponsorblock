@@ -708,5 +708,7 @@ Black (OLED)	Noir (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Noir éteint l'écran sauf une petite horloge qui bouge chaque minute, pour que rien ne reste affiché sur un écran OLED
 Listen again	Réécouter
 Because you listened to 	Parce que vous avez écouté 
+Your mixes	Vos mix
+Picked for you	Choisi pour vous
 )TSV"
 // clang-format on

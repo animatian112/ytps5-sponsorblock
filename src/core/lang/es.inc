@@ -705,5 +705,7 @@ Black (OLED)	Negro (OLED)
 Black turns the screen off but for a small clock that moves every minute, so nothing stays on an OLED panel	Negro apaga la pantalla salvo un pequeño reloj que se mueve cada minuto, para que nada quede fijo en un panel OLED
 Listen again	Escuchar de nuevo
 Because you listened to 	Porque escuchaste a 
+Your mixes	Tus mixes
+Picked for you	Elegido para ti
 )TSV"
 // clang-format on

@@ -10,6 +10,7 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <map>
@@ -186,10 +187,86 @@ bool MusicTaste::is_song(const yt::VideoInfo &info, bool from_music_tab)
 {
     if (info.live_now)
         return false;
-    if (info.music || from_music_tab)
+    return info.music || from_music_tab || looks_like_music(info.title, info.author);
+}
+
+bool MusicTaste::looks_like_music(const std::string &title, const std::string &author)
+{
+    if (ends_with(author, " - Topic") || author.find("VEVO") != std::string::npos ||
+        author.find("Official") != std::string::npos)
         return true;
-    // An artist's channel: YouTube's auto-made "Artist - Topic", or VEVO.
-    return ends_with(info.author, " - Topic") || ends_with(info.author, "VEVO");
+    std::string lower = title;
+    for (char &c : lower)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char *const kMarks[] = {
+        "official video", "official music video",
+        "official audio", "official lyric",
+        "lyric video",    "(lyrics)",
+        "[lyrics]",       "(audio)",
+        "[audio]",        "music video",
+        "visualizer",     "visualiser",
+        " ft. ",          " feat. ",
+        "(feat.",         "(ft.",
+        "official mv",    " m/v",
+        "(live session)", "acoustic version",
+    };
+    for (const char *mark : kMarks)
+    {
+        if (lower.find(mark) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+bool MusicTaste::is_mix(const yt::FeedItem &item)
+{
+    return item.video_id.rfind("VLRD", 0) == 0 || item.title.rfind("Mix - ", 0) == 0 ||
+           item.title.rfind("My Mix", 0) == 0;
+}
+
+void MusicTaste::set_account_feeds(const std::vector<yt::FeedItem> &home,
+                                   const std::vector<yt::FeedItem> &history)
+{
+    std::vector<yt::FeedItem> mixes;
+    std::vector<yt::FeedItem> picked;
+    std::vector<yt::FeedItem> heard;
+    std::string key;
+    for (const yt::FeedItem &item : home)
+    {
+        if (item.short_form || item.live)
+            continue;
+        if (is_mix(item) && mixes.size() < 12)
+        {
+            yt::FeedItem mix = item;
+            mixes.push_back(std::move(mix));
+            key += item.video_id + ",";
+        }
+        else if (!item.is_playlist() && !item.is_channel() && !item.video_id.empty() &&
+                 looks_like_music(item.title, item.author) && picked.size() < 20)
+        {
+            picked.push_back(item);
+            key += item.video_id + ",";
+        }
+    }
+    key += "|";
+    for (const yt::FeedItem &item : history)
+    {
+        if (item.short_form || item.live || item.video_id.empty() || item.is_playlist() ||
+            item.is_channel() || !looks_like_music(item.title, item.author))
+            continue;
+        if (heard.size() < 30)
+        {
+            heard.push_back(item);
+            key += item.video_id + ",";
+        }
+    }
+    if (key == account_key_)
+        return;
+    account_key_ = key;
+    home_mixes_ = std::move(mixes);
+    home_songs_ = std::move(picked);
+    history_songs_ = std::move(heard);
+    ++revision_;
 }
 
 std::vector<yt::FeedItem> MusicTaste::seeds(std::size_t count) const
@@ -198,20 +275,24 @@ std::vector<yt::FeedItem> MusicTaste::seeds(std::size_t count) const
     std::map<std::string, int> plays;
     std::vector<std::string> order;
     std::map<std::string, yt::FeedItem> newest;
-    const std::size_t window = std::min<std::size_t>(songs_.size(), 30);
-    for (std::size_t i = 0; i < window; ++i)
+    const auto count_song = [&](const yt::FeedItem &item, int times)
     {
-        const Song &song = songs_[i];
-        const std::string &artist = song.item.author;
+        const std::string &artist = item.author;
         if (artist.empty())
-            continue;
+            return;
         if (newest.find(artist) == newest.end())
         {
-            newest[artist] = song.item;
+            newest[artist] = item;
             order.push_back(artist);
         }
-        plays[artist] += song.plays;
-    }
+        plays[artist] += times;
+    };
+    const std::size_t window = std::min<std::size_t>(songs_.size(), 30);
+    for (std::size_t i = 0; i < window; ++i)
+        count_song(songs_[i].item, songs_[i].plays);
+    // Songs heard on YouTube (the watch history) count once each.
+    for (const yt::FeedItem &item : history_songs_)
+        count_song(item, 1);
     // Most played first; a tie goes to the one heard last.
     std::stable_sort(order.begin(), order.end(), [&](const std::string &a, const std::string &b)
                      { return plays[a] > plays[b]; });
@@ -228,16 +309,41 @@ std::vector<yt::FeedItem> MusicTaste::seeds(std::size_t count) const
 std::vector<yt::FeedItem> MusicTaste::rows() const
 {
     std::vector<yt::FeedItem> out;
-    for (std::size_t i = 0; i < songs_.size() && i < kListenAgain; ++i)
+    std::set<std::string> taken;
+    const auto add = [&](const yt::FeedItem &source, const char *shelf)
     {
-        yt::FeedItem item = songs_[i].item;
-        item.shelf = "Listen again";
+        if (source.video_id.empty() || !taken.insert(source.video_id).second)
+            return;
+        yt::FeedItem item = source;
+        item.shelf = shelf;
         out.push_back(std::move(item));
+    };
+    // Listen again: the songs played here, then those in the watch history.
+    std::size_t again = 0;
+    for (const Song &song : songs_)
+    {
+        if (again++ == kListenAgain)
+            break;
+        add(song.item, "Listen again");
     }
+    for (const yt::FeedItem &item : history_songs_)
+    {
+        if (out.size() >= kListenAgain)
+            break;
+        add(item, "Listen again");
+    }
+    for (const yt::FeedItem &item : home_mixes_)
+        add(item, "Your mixes");
+    for (const yt::FeedItem &item : home_songs_)
+        add(item, "Picked for you");
     if (fetch_ != nullptr)
     {
         const std::lock_guard<std::mutex> lock(fetch_->mutex);
-        out.insert(out.end(), fetch_->rows.begin(), fetch_->rows.end());
+        for (const yt::FeedItem &item : fetch_->rows)
+        {
+            if (!item.video_id.empty() && taken.insert(item.video_id).second)
+                out.push_back(item);
+        }
     }
     return out;
 }
@@ -255,7 +361,7 @@ std::uint64_t MusicTaste::revision() const
 
 bool MusicTaste::suggestions_wanted() const
 {
-    if (!wanted_ || songs_.empty())
+    if (!wanted_ || (songs_.empty() && history_songs_.empty()))
         return false;
     if (fetch_ != nullptr)
     {
