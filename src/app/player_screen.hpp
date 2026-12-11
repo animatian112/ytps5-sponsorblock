@@ -7,6 +7,7 @@
 #include "yt/live_chat.hpp"
 
 #include "app/context.hpp"
+#include "app/playback_end.hpp"
 #include "app/player_chrome.hpp"
 #include "app/screen.hpp"
 #include "app/stats_overlay.hpp"
@@ -193,6 +194,13 @@ class PlayerScreen final : public Screen
     bool sponsor_markers_ = true;      // Settings::sb_markers the bar was painted with
     std::vector<double> skipped_ends_; // segments already skipped once (by end time)
     double resume_s_ = -1.0;           // where a reopened video continues
+    // reopen() after a quality, track or broken-stream change continues at
+    // resume_s_ even in a short video (the resume rule is for coming back).
+    bool resume_exact_ = false;
+    // A stream that broke mid-video is opened again where it stopped, a
+    // few times per video, instead of being taken as its end (issue #29).
+    StreamRetries stream_retries_;
+    float healthy_s_ = 0.0f; // seconds played since the last reopen
     std::vector<int> menu_heights_;
     std::vector<int> menu_itags_;
     std::vector<std::string> menu_tracks_;

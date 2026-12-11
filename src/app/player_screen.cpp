@@ -626,10 +626,11 @@ void PlayerScreen::update(const InputFrame &input, float dt, ui::Feedback &feedb
                           card_age_.c_str());
             // Videos under 5 minutes start over unless the setting keeps them.
             const double length = video_view().info.length_s;
-            if (resume_s_ > 0.0 &&
-                (context_.settings.resume_short || length <= 0.0 || length >= 300.0))
+            if (resume_s_ > 0.0 && (resume_exact_ || context_.settings.resume_short ||
+                                    length <= 0.0 || length >= 300.0))
                 player_->seek(resume_s_);
             resume_s_ = -1.0;
+            resume_exact_ = false;
             // Settings > Player > Speed per channel: this channel's speed,
             // else the default again after another channel's.
             if (context_.settings.channel_speed)
@@ -1305,7 +1306,41 @@ void PlayerScreen::update(const InputFrame &input, float dt, ui::Feedback &feedb
     // suggestion (autoplay), the same video again, a pause, or back out.
     // A Short loops instead when "Loop Shorts" is on.
     if (!ended_)
+    {
         end_handled_ = false;
+        // A minute of playing after a reopen: the stream is healthy again,
+        // and a later break gets the full budget.
+        if (player_ != nullptr && !player_->paused())
+        {
+            healthy_s_ += dt;
+            if (healthy_s_ >= 60.0f)
+                stream_retries_.reset();
+        }
+    }
+    else if (!end_handled_ && player_ != nullptr &&
+             ended_early(player_->error(), player_->clock_s(), player_->duration_s()))
+    {
+        // The stream broke, the video did not end (issue #29): autoplay, a
+        // pause or "Close at the end" would all act on an end that never came.
+        // Open it again where it stopped; when that keeps failing, stay here
+        // and say so instead of moving on.
+        end_handled_ = true;
+        const std::string id = playing_id_.empty() ? requested_id_ : playing_id_;
+        yt::log::line("player: stream stopped at %.1f of %.1f s (%s)", player_->clock_s(),
+                      player_->duration_s(),
+                      player_->error().empty() ? "no error" : player_->error().c_str());
+        if (stream_retries_.take(id))
+        {
+            yt::log::line("player: reopening (%d/%d)", stream_retries_.used(),
+                          StreamRetries::kMaxRetries);
+            healthy_s_ = 0.0f;
+            reopen();
+            return;
+        }
+        player_->set_paused(true);
+        context_.toasts.push(ui::StatusKind::warning, "Playback stopped",
+                             "The video's stream kept breaking. Open it again to retry", 6.0f);
+    }
     else if (!in_related_ && !end_handled_ && player_ != nullptr)
     {
         end_handled_ = true;
@@ -1723,6 +1758,7 @@ void PlayerScreen::reopen()
     const double at = player_ != nullptr ? player_->clock_s() : 0.0;
     request_video(id);
     resume_s_ = at; // after request_video: the same id keeps its place
+    resume_exact_ = true;
 }
 
 void PlayerScreen::open_menu(PlayerChrome::Command command)
