@@ -76,3 +76,4 @@ src/app/row_scroll.cpp
 src/app/rail_focus.cpp
 src/app/channel_groups.cpp
 src/app/music_taste.cpp
+src/app/playback_end.cpp
