@@ -57,4 +57,43 @@ std::string read_content_version(const std::string &path)
     return save::read_file(path, &text) ? content_version(text) : std::string();
 }
 
+std::string build_label(std::string_view text)
+{
+    std::string_view line = text.substr(0, text.find('\n'));
+    // printf '%s\n' ends the line with \n; an editor on Windows might add \r.
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+        line.remove_suffix(1);
+    if (line.empty() || line.size() > 40)
+        return {};
+    for (const char c : line)
+    {
+        const bool allowed = std::isalnum(static_cast<unsigned char>(c)) != 0 || c == ' ' ||
+                             c == ',' || c == '.' || c == '_' || c == '#' || c == '-';
+        if (!allowed)
+            return {};
+    }
+    return std::string(line);
+}
+
+std::string read_build_label(const std::string &path)
+{
+    std::string text;
+    return save::read_file(path, &text) ? build_label(text) : std::string();
+}
+
+std::string describe_build(std::string_view version, std::string_view stamp, std::string_view label)
+{
+    std::string text(version);
+    if (!text.empty())
+        text += "  ";
+    text += stamp;
+    if (!label.empty())
+    {
+        text += "  (";
+        text += label;
+        text += ')';
+    }
+    return text;
+}
+
 } // namespace hui

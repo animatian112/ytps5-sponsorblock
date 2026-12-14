@@ -313,8 +313,12 @@ int main()
     sys::log("[YTV] storage dir=%d", storage ? 1 : 0);
     install_crash_log();
     yt::log::capture_stderr();
-    yt::log::line("app: start version=%s build=%s",
-                  read_content_version("/app0/sce_sys/param.json").c_str(), yt::log::build_stamp());
+    // A pull-request build keeps the last release's contentVersion; its label
+    // ("PR 31, 1a2b3c4") is what tells a tester's log apart from that release.
+    const std::string version = read_content_version("/app0/sce_sys/param.json");
+    const std::string label = read_build_label("/app0/build-label.txt");
+    yt::log::line("app: start version=%s build=%s%s%s%s", version.c_str(), yt::log::build_stamp(),
+                  label.empty() ? "" : " label=\"", label.c_str(), label.empty() ? "" : "\"");
 
     const Settings saved = app::App::load_settings(kDataRoot);
     int resolution = ps5::Display::supports_display_modes() ? saved.resolution : 0;
@@ -389,9 +393,7 @@ int main()
     app::init_icons(renderer.batch(), std::string(kAssets) + "/icons");
     app::init_emoji(renderer.batch(), std::string(kAssets) + "/emoji/twemoji.pack");
     app::App application(fonts, saved, kDataRoot, renderer.batch(), service);
-    const std::string version = read_content_version("/app0/sce_sys/param.json");
-    application.set_version(version.empty() ? std::string(yt::log::build_stamp())
-                                            : version + "  " + yt::log::build_stamp());
+    application.set_version(describe_build(version, yt::log::build_stamp(), label));
     application.start();
     sys::log("[YTV] version %s screens=%zu", version.empty() ? "unknown" : version.c_str(),
              application.screen_count());
