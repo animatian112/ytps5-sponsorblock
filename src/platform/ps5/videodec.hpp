@@ -54,6 +54,10 @@ struct DecodedPicture
     // The tag passed with the unit whose picture this is (at depth 2 the
     // picture can belong to the unit before the one just decoded).
     std::int64_t tag = 0;
+    // This slot's picture was handed out before, since the slot was last
+    // offered: a picture shown again (VP9's "show existing frame" at depth 2
+    // hands back the old slot itself instead of a copy).
+    bool repeat = false;
     int count = 0;        // the decoder's picture count for this call (diagnostics)
     bool flagged = false; // the decoder set its error flag but gave a picture
 };

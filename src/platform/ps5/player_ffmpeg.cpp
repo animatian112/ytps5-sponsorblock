@@ -427,6 +427,7 @@ class HardwareWorker
         int hidden_dropped = 0; // pictures of hidden frames, not shown
         int flagged = 0;        // pictures the decoder flagged with an error
         int reordered = 0;      // depth 2: pictures out ahead of one fed before them
+        int shown_again = 0;    // depth 2: an existing frame shown from its own slot
     };
     Timing take_timing()
     {
@@ -509,11 +510,26 @@ class HardwareWorker
         std::int64_t tag = 0;
         std::int64_t given = 0;
         int waiting = 0;
+        bool repeat = false; // the slot's picture was handed out before
     };
     static constexpr int kEvents = 10;
     Event events_[kEvents];
     int event_next_ = 0;
+    // Depth 2: the first few pictures given out of turn ask for the last
+    // decodes in the log.
+    int dumps_left_ = 4;
+    bool dump_wanted_ = false;
 
+  public:
+    bool take_dump()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool wanted = dump_wanted_;
+        dump_wanted_ = false;
+        return wanted;
+    }
+
+  private:
   public:
     void log_recent(double time_base)
     {
@@ -521,12 +537,12 @@ class HardwareWorker
         for (int i = 0; i < kEvents; ++i)
         {
             const Event &e = events_[(event_next_ + i) % kEvents];
-            log::line("ffmpeg:   decode unit %.3f %s %d B -> %s picture %llx tag %.3f, given "
+            log::line("ffmpeg:   decode unit %.3f %s %d B -> %s picture %llx%s tag %.3f, given "
                       "%.3f (%d waiting)",
                       static_cast<double>(e.packet_pts) * time_base, e.shows ? "shows" : "hidden",
                       e.bytes, e.ok ? "ok" : "FAILED",
                       static_cast<unsigned long long>(e.address & 0xffffffffull),
-                      static_cast<double>(e.tag) * time_base,
+                      e.repeat ? " (again)" : "", static_cast<double>(e.tag) * time_base,
                       static_cast<double>(e.given) * time_base, e.waiting);
         }
     }
@@ -603,9 +619,21 @@ class HardwareWorker
             // it is a future frame, shown later by a "show existing frame"
             // unit, and must not be shown here.
             bool hidden_out = false;
+            // ...unless the slot was handed out before: at depth 2 the
+            // decoder shows an existing frame (the alternate reference, at
+            // last) by giving back its own slot, which still carries the
+            // hidden unit's empty tag. Dropped, that frame went missing and
+            // the frames around a big change (a cut, a keyframe) showed out
+            // of step. It takes the showing unit's time instead.
+            bool shown_again = false;
             if (decoded.ok && decoded.picture.address != nullptr &&
                 decoded.picture.tag == AV_NOPTS_VALUE)
-                hidden_out = true;
+            {
+                if (decoded.picture.repeat)
+                    shown_again = true;
+                else
+                    hidden_out = true;
+            }
             // The picture's time: the oldest unit that shows one and has
             // not had its picture yet (at depth 2, often the one before; a
             // "show existing frame" unit shows a picture decoded earlier).
@@ -619,6 +647,7 @@ class HardwareWorker
                 event.ok = decoded.ok;
                 event.address = reinterpret_cast<std::uintptr_t>(decoded.picture.address);
                 event.tag = decoded.picture.tag;
+                event.repeat = decoded.picture.repeat;
                 event.waiting = static_cast<int>(shown_.waiting());
                 if (hidden_out)
                     decoded.picture.address = nullptr;
@@ -635,7 +664,16 @@ class HardwareWorker
                         shown_.take(decoded.picture.tag, decoder_->depth() > 1);
                     decoded.pts = taken.time;
                     if (taken.reordered)
+                    {
                         ++timing_.reordered;
+                        if (dumps_left_ > 0)
+                        {
+                            --dumps_left_;
+                            dump_wanted_ = true;
+                        }
+                    }
+                    if (shown_again)
+                        ++timing_.shown_again;
                     // A picture with no time at all cannot be placed: shown at
                     // once it would be an extra frame out of step.
                     if (decoded.pts == AV_NOPTS_VALUE)
@@ -2242,6 +2280,11 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
                   picture.source_height, picture.pitch, picture.slot_size, picture.width,
                   picture.height, picture.nv12 ? "NV12" : "RGBA");
     ++hardware_pictures_;
+    if (hardware_worker_->take_dump() && video_.stream != nullptr)
+    {
+        log::line("ffmpeg: depth 2 picture out of turn; the last decodes:");
+        hardware_worker_->log_recent(av_q2d(video_.stream->time_base));
+    }
     const double pts =
         picture.pts == AV_NOPTS_VALUE || video_.stream == nullptr
             ? (frame_seen_ ? last_video_pts_ + 1.0 / 30.0 : 0.0)
@@ -2370,7 +2413,7 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
         log::line("ffmpeg: hardware %llu pictures; last 5 s: %d decodes %.1f ms avg %.1f max, "
                   "%d converts %.1f ms avg %.1f max, ahead-full %d, queue empty %d times; "
                   "no picture %d (hidden %d), flagged %d, several %d, missing %d, out of "
-                  "order %d (%d left out, %d put in order), reordered by tag %d",
+                  "order %d (%d left out, %d put in order), reordered by tag %d, shown again %d",
                   static_cast<unsigned long long>(hardware_pictures_), t.decodes,
                   t.decodes > 0 ? static_cast<double>(t.decode_us) / 1000.0 / t.decodes : 0.0,
                   static_cast<double>(t.decode_max_us) / 1000.0, t.converts,
@@ -2378,7 +2421,7 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
                   static_cast<double>(t.convert_max_us) / 1000.0, t.waits_for_room,
                   hardware_queue_empty_, t.no_picture, t.hidden_dropped, t.flagged, t.several,
                   hardware_missing_, hardware_out_of_order_, hardware_out_of_order_dropped_,
-                  hardware_put_in_order_, t.reordered);
+                  hardware_put_in_order_, t.reordered, t.shown_again);
         hardware_out_of_order_dropped_ = 0;
         hardware_put_in_order_ = 0;
         hardware_queue_empty_ = 0;

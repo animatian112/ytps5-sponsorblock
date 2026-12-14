@@ -673,6 +673,7 @@ struct HardwareDecoder::Session
     int frame_slots = 1;
     int next_slot = 0; // the slot the next Decode writes its picture to
     std::int64_t slot_tags[kMaxFrameSlots] = {};
+    bool slot_out[kMaxFrameSlots] = {}; // its picture handed out since it was offered
     int depth = 1;
 
     int reachable = 0;
@@ -979,6 +980,7 @@ bool HardwareDecoder::decode(const std::uint8_t *data, std::size_t size, std::in
                          session.frame_slot_bytes * static_cast<std::size_t>(session.next_slot);
     frame.frame_buffer_size = session.frame_slot_bytes;
     session.slot_tags[session.next_slot] = tag;
+    session.slot_out[session.next_slot] = false;
     session.next_slot = (session.next_slot + 1) % session.frame_slots;
 
     OutputInfo output{};
@@ -1050,8 +1052,12 @@ bool HardwareDecoder::decode(const std::uint8_t *data, std::size_t size, std::in
     out->count = static_cast<int>(output.picture_count);
     out->flagged = output.error != 0;
     // Whose picture: the slot it landed in was offered with that unit.
-    const std::size_t slot = (address - base) / session.frame_slot_bytes;
-    out->tag = session.slot_tags[slot < static_cast<std::size_t>(kMaxFrameSlots) ? slot : 0];
+    std::size_t slot = (address - base) / session.frame_slot_bytes;
+    if (slot >= static_cast<std::size_t>(kMaxFrameSlots))
+        slot = 0;
+    out->tag = session.slot_tags[slot];
+    out->repeat = session.slot_out[slot];
+    session.slot_out[slot] = true;
     return true;
 }
 
