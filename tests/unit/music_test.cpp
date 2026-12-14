@@ -104,8 +104,12 @@ TEST(Mixer, StreamsPlayOnTheMusicBusAndRampGain)
     mixer.set_bus_gain(Bus::music, 0.0f);
     for (int i = 0; i < 12; ++i) // past the 2048 buffered frames
         mixer.render(out.data(), 256);
-    EXPECT_LT(peak(out), 0.05);              // the music bus fader applies to streams
-    EXPECT_GT(mixer.stream_underruns(), 0u); // the ring ran dry along the way
+    EXPECT_LT(peak(out), 0.05); // the music bus fader applies to streams
+    // The ring ran dry along the way; that counts as a gap once sound returns.
+    EXPECT_EQ(mixer.stream_underruns(), 0u);
+    ring.write(constant.data(), 256);
+    mixer.render(out.data(), 256);
+    EXPECT_GT(mixer.stream_underruns(), 0u);
 }
 
 TEST(MusicPlayer, PlaysEverySongInTurnThenStartsOver)

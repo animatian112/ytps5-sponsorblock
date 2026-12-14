@@ -158,6 +158,10 @@ void Mixer::apply(const Command &command)
         break;
     case CommandType::stream_swap:
         streams_[command.slot] = command.ring;
+        // Another ring's silence is not a gap in this one's sound.
+        flowing_[command.slot] = false;
+        dry_grains_[command.slot] = 0;
+        seen_drains_[command.slot] = command.ring != nullptr ? command.ring->drains() : 0;
         break;
     case CommandType::stream_gain:
     {
@@ -246,6 +250,42 @@ void Mixer::render(std::int16_t *out, int frames)
     active_.store(active, std::memory_order_relaxed);
 }
 
+void Mixer::track_gap(std::size_t slot, int got, int frames)
+{
+    // Failure scenario (#33): the video stream stays attached at full gain
+    // for the whole session, so every grain while browsing the menus, paused
+    // or priming read nothing and was counted, and yt.log said "1877 new gaps
+    // in 10 s" (one per 5.33 ms grain) with no video playing. Those reports
+    // hid the real gaps. Only silence between sound counts now.
+    StreamRing *ring = streams_[slot];
+    if (ring == nullptr)
+    {
+        flowing_[slot] = false;
+        dry_grains_[slot] = 0;
+        return;
+    }
+    const std::uint64_t drains = ring->drains();
+    if (drains != seen_drains_[slot] || ring->paused() || stream_gain_[slot] <= 0.0f)
+    {
+        // Held on purpose (pause, priming), cut on purpose (seek, video
+        // left) or muted: whatever silence this is, nobody heard a gap.
+        seen_drains_[slot] = drains;
+        flowing_[slot] = false;
+        dry_grains_[slot] = 0;
+        return;
+    }
+    if (got > 0)
+    {
+        // Sound again: the dry grains before it were a real gap.
+        if (dry_grains_[slot] > 0)
+            underruns_.fetch_add(dry_grains_[slot], std::memory_order_relaxed);
+        dry_grains_[slot] = 0;
+        flowing_[slot] = true;
+    }
+    if (got < frames && flowing_[slot])
+        ++dry_grains_[slot];
+}
+
 void Mixer::render_chunk(std::int16_t *out, int frames)
 {
     // The per-stream buffers hold exactly kMaxGrain frames and are handed to
@@ -266,9 +306,8 @@ void Mixer::render_chunk(std::int16_t *out, int frames)
         {
             std::fill(buffer.begin() + static_cast<std::ptrdiff_t>(got * 2),
                       buffer.begin() + frames * 2, 0.0f);
-            if (streams_[s] != nullptr && stream_gain_[s] > 0.0f)
-                underruns_.fetch_add(1, std::memory_order_relaxed);
         }
+        track_gap(s, static_cast<int>(got), frames);
     }
 
     for (int frame = 0; frame < frames; ++frame)
