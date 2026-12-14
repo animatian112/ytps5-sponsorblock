@@ -149,6 +149,13 @@ constexpr std::size_t kVideoQueueDepth = 12;
 // after the two headroom slots, and it never drops below the floor.
 constexpr std::size_t kVideoPoolBudgetBytes = 192u * 1024u * 1024u;
 constexpr std::size_t kVideoPoolHeadroom = 2;
+// Hardware pictures sent to the GPU as NV12 live three more times outside the
+// pool (the worker's converted-ahead list and its spares), and at 2160p each
+// one is 12 MB: with the full budget the pool and the worker together asked
+// for ~260 MB, more than the heap had left, so nearly every 4K picture was
+// dropped for want of a slot (the "no memory for a 3840x2160 slot" stutter).
+// A 2160p queue of 5 pictures is still ~80 ms ahead at 60 fps.
+constexpr std::size_t kHardwarePoolBudgetBytes = 96u * 1024u * 1024u;
 constexpr std::size_t kVideoMinQueueDepth = 4;
 // The pool table itself is fixed: the queue never exceeds kVideoQueueDepth
 // pictures and only the picture on screen and the one being converted live
@@ -2015,8 +2022,16 @@ void FfmpegPlayer::lower_queue_depth()
     // The queue holds at most kVideoQueueDepth entries, so the depth must stay
     // within it: in_use can reach the queue plus the exposed picture (13), and
     // a depth above the capacity would make the drop-oldest guard unreachable.
+    // The pool could not give one more slot, so it holds no more than the
+    // slots in use: the queue must leave one of them for the picture on
+    // screen. A depth equal to in_use kept asking for one slot too many, and
+    // every picture past it was dropped instead of the decoder holding.
     const std::size_t in_use = video_buffer_count_ - video_free_count_;
-    video_queue_depth_ = std::clamp<std::size_t>(in_use, 1u, kVideoQueueDepth);
+    const std::size_t depth =
+        std::clamp<std::size_t>(in_use > 1 ? in_use - 1 : 1u, 1u, kVideoQueueDepth);
+    if (depth < video_queue_depth_)
+        log::line("ffmpeg: video queue depth lowered to %zu (out of memory)", depth);
+    video_queue_depth_ = depth;
 }
 
 void FfmpegPlayer::clear_video_pool()
@@ -2366,9 +2381,9 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
         picture_presented_ = false;
         video_width_ = width;
         video_height_ = height;
+        const std::size_t budget = picture.nv12 ? kHardwarePoolBudgetBytes : kVideoPoolBudgetBytes;
         const std::size_t headroom = size * kVideoPoolHeadroom;
-        const std::size_t queue_budget =
-            kVideoPoolBudgetBytes > headroom ? kVideoPoolBudgetBytes - headroom : 0u;
+        const std::size_t queue_budget = budget > headroom ? budget - headroom : 0u;
         video_queue_depth_ = std::clamp(queue_budget / size, kVideoMinQueueDepth, kVideoQueueDepth);
         log::line("ffmpeg: video queue depth %zu (%zu MB)", video_queue_depth_,
                   size * (video_queue_depth_ + kVideoPoolHeadroom) / (1024u * 1024u));
@@ -2532,11 +2547,16 @@ void FfmpegPlayer::pump_video(int budget)
         const int read = av_read_frame(video_.format, video_.packet);
         if (read >= 0)
         {
-            video_.consecutive_errors = 0;
             video_.stalled_reads = 0; // a packet arrived: the host is alive
             if (video_.packet->stream_index == video_.stream_index)
             {
+                // The error count is cleared by a packet the decoder took,
+                // not by the read: a decoder that refuses every packet (out
+                // of memory for a 4K 10-bit picture) counted 1/3 forever and
+                // held a blank picture instead of ending.
                 const int sent = avcodec_send_packet(video_.codec, video_.packet);
+                if (sent >= 0)
+                    video_.consecutive_errors = 0;
                 if (sent < 0 && sent != AVERROR(EAGAIN))
                 {
                     if (abort_.load() || is_interrupt_error(sent) || out_of_time())
