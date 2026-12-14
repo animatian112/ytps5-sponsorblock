@@ -518,6 +518,12 @@ class HardwareWorker
         std::int64_t given = 0;
         int waiting = 0;
         bool repeat = false; // the slot's picture was handed out before
+        int offered = -1;    // the slot offered to the call
+        bool accepted = false;
+        bool valid = false;
+        bool error_flag = false;
+        int count = 0;
+        int landed = -1; // the slot the picture came back in
     };
     static constexpr int kEvents = 10;
     Event events_[kEvents];
@@ -551,6 +557,9 @@ class HardwareWorker
                       static_cast<unsigned long long>(e.address & 0xffffffffull),
                       e.repeat ? " (again)" : "", static_cast<double>(e.tag) * time_base,
                       static_cast<double>(e.given) * time_base, e.waiting);
+            log::line("ffmpeg:     slot offered %d %s, landed %d; valid %d error %d pictures %d",
+                      e.offered, e.accepted ? "accepted" : "NOT accepted", e.landed,
+                      e.valid ? 1 : 0, e.error_flag ? 1 : 0, e.count);
         }
     }
 
@@ -655,6 +664,12 @@ class HardwareWorker
                 event.address = reinterpret_cast<std::uintptr_t>(decoded.picture.address);
                 event.tag = decoded.picture.tag;
                 event.repeat = decoded.picture.repeat;
+                event.offered = decoded.picture.offered;
+                event.accepted = decoded.picture.accepted;
+                event.valid = decoded.picture.valid;
+                event.error_flag = decoded.picture.error_flag;
+                event.count = decoded.picture.count;
+                event.landed = decoder_->slot_of(decoded.picture.address);
                 event.waiting = static_cast<int>(shown_.waiting());
                 if (hidden_out)
                     decoded.picture.address = nullptr;

@@ -945,6 +945,17 @@ int HardwareDecoder::frame_slots() const
     return m_session != nullptr ? m_session->frame_slots : 1;
 }
 
+int HardwareDecoder::slot_of(const void *address) const
+{
+    if (m_session == nullptr || address == nullptr || m_session->frame_slot_bytes == 0)
+        return -1;
+    const auto base = reinterpret_cast<std::uintptr_t>(m_session->frame_pool);
+    const auto at = reinterpret_cast<std::uintptr_t>(address);
+    if (at < base || at >= base + m_session->frame_pool_bytes)
+        return -1;
+    return static_cast<int>((at - base) / m_session->frame_slot_bytes);
+}
+
 bool HardwareDecoder::ready() const
 {
     return m_session != nullptr && m_session->decoder != nullptr;
@@ -981,6 +992,7 @@ bool HardwareDecoder::decode(const std::uint8_t *data, std::size_t size, std::in
     frame.frame_buffer_size = session.frame_slot_bytes;
     session.slot_tags[session.next_slot] = tag;
     session.slot_out[session.next_slot] = false;
+    out->offered = session.next_slot;
     session.next_slot = (session.next_slot + 1) % session.frame_slots;
 
     OutputInfo output{};
@@ -994,6 +1006,10 @@ bool HardwareDecoder::decode(const std::uint8_t *data, std::size_t size, std::in
     // records exactly this for the tested H.264 streams (no picture from decode,
     // an immediate flush produced it); VP9 returned the picture straight away, so
     // this only runs when decode produced nothing.
+    out->accepted = frame.accepted != 0;
+    out->valid = output.valid != 0;
+    out->error_flag = output.error != 0;
+    out->count = static_cast<int>(output.picture_count);
     if (session.vp9 && !output.error && (!output.valid || output.picture_count == 0))
     {
         // VP9 shows nothing for a hidden reference frame (the alt-ref of a
