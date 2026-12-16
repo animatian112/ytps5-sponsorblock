@@ -406,6 +406,8 @@ void PlayerScreen::reset_sponsorblock()
     sponsor_.clear();
     sponsor_video_.clear();
     sponsor_here_.clear();
+    sponsor_pill_ = false;
+    sponsor_highlight_offer_.reset();
     sponsor_revision_ = sponsor_.revision();
     chrome_.set_ranges({});
 }
@@ -535,6 +537,7 @@ void PlayerScreen::update_sponsorblock(const InputFrame &input, ui::Feedback &fe
     // highlight still ahead (Settings: Highlight > Offer jump).
     sponsor_here_.clear();
     sponsor_highlight_ = -1.0;
+    sponsor_pill_ = false;
     for (const sb::Segment &segment : sponsor_.segments())
     {
         if (segment.action == "poi" || segment.action == "full")
@@ -545,6 +548,7 @@ void PlayerScreen::update_sponsorblock(const InputFrame &input, ui::Feedback &fe
         if (position >= segment.start_s && position < segment.end_s - 0.5)
         {
             sponsor_here_ = segment.label;
+            sponsor_pill_ = true;
             break;
         }
     }
@@ -553,7 +557,13 @@ void PlayerScreen::update_sponsorblock(const InputFrame &input, ui::Feedback &fe
     {
         sponsor_highlight_ = highlight;
         sponsor_here_ = "to highlight";
+        // The highlight may be minutes away: the pill shows for a while and
+        // then steps aside (issue #36). The jump itself stays on Triangle and
+        // on the controls' Skip button until the highlight is reached.
+        sponsor_pill_ = sponsor_highlight_offer_.update(position, highlight);
     }
+    else
+        sponsor_highlight_offer_.reset();
 
     if (input.is_pressed(Action::north) && !sponsor_here_.empty())
         skip_segment_now(feedback);
@@ -2603,7 +2613,7 @@ void PlayerScreen::draw(const Context &context, Frame &frame) const
         ui::text(canvas.list, context.fonts.semibold, "Ended", gfx::kVirtualWidth * 0.5f, 500.0f,
                  30.0f, gfx::Color::rgb(0xf5a524), gfx::Align::center);
 
-    if (!sponsor_here_.empty() && chrome_.visibility() < 0.5f)
+    if (!sponsor_here_.empty() && sponsor_pill_ && chrome_.visibility() < 0.5f)
     {
         // The skip offer while the controls are away (they carry their own
         // "Skip" button): bottom right, Triangle skips.

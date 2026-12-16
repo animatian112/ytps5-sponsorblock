@@ -88,6 +88,31 @@ struct Decision
     std::string uuid;    // the segment skipped, for the view count
 };
 
+// How long the "Triangle  Skip to highlight" pill stays up. A highlight can
+// be minutes ahead, and a pill that sits over the picture all that time is
+// a distraction (issue #36), so it shows for a while once offered and then
+// steps aside; the controls keep their "Skip to highlight" button.
+class HighlightOffer
+{
+  public:
+    // Seconds of playhead the pill stays up after it is first offered.
+    static constexpr double kShowSeconds = 10.0;
+
+    // Call every frame the jump is on offer (highlight_s ahead of the
+    // playhead). True while the pill should be drawn. Measured on the
+    // playhead, not the wall clock, so a pause doesn't eat the window; a
+    // rewind to before where it was offered, or a different highlight (a new
+    // video), offers it afresh.
+    bool update(double position_s, double highlight_s);
+    // The jump is no longer on offer (taken, passed, or nothing to offer):
+    // the next offer starts a new window.
+    void reset();
+
+  private:
+    double highlight_s_ = -1.0; // the highlight the window belongs to
+    double from_s_ = -1.0;      // the playhead when it was offered
+};
+
 // Tells the database a segment was skipped (SmartTube's "send skip
 // statistics"): one GET-free POST on a detached worker.
 void report_viewed(const std::string &uuid, bool alt_server);

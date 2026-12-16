@@ -340,6 +340,25 @@ double Skipper::highlight_s() const
     return -1.0;
 }
 
+bool HighlightOffer::update(double position_s, double highlight_s)
+{
+    // A rewind of more than a moment past the start: the viewer went back,
+    // so the jump is worth offering again. (A second of slack keeps the
+    // playhead's small wobble after a seek from re-arming it.)
+    if (highlight_s != highlight_s_ || from_s_ < 0.0 || position_s < from_s_ - 1.0)
+    {
+        highlight_s_ = highlight_s;
+        from_s_ = position_s;
+    }
+    return position_s - from_s_ < kShowSeconds;
+}
+
+void HighlightOffer::reset()
+{
+    highlight_s_ = -1.0;
+    from_s_ = -1.0;
+}
+
 std::string Skipper::whole_video_label() const
 {
     for (const Segment &segment : segments_)

@@ -216,7 +216,11 @@ class PlayerScreen final : public Screen
     std::uint64_t sponsor_revision_ = 0;
     std::string sponsor_here_;
     double sponsor_highlight_ = -1.0; // the highlight ahead (Triangle jumps), or -1
-    std::string sponsor_notice_for_;  // the video the whole-video label was told for
+    // How long the "Skip to highlight" pill has been up (it steps aside after
+    // a while; Triangle and the controls' button still jump).
+    yt::sponsorblock::HighlightOffer sponsor_highlight_offer_;
+    bool sponsor_pill_ = false;      // draw the Triangle pill for sponsor_here_
+    std::string sponsor_notice_for_; // the video the whole-video label was told for
 };
 
 } // namespace hui::app

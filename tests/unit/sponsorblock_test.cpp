@@ -211,3 +211,33 @@ TEST(SponsorBlock, PerCategoryActionsHighlightAndWholeVideoLabels)
     EXPECT_EQ(d.uuid, "s");
     HttpStub::instance().clear();
 }
+
+// Issue #36: the "Skip to highlight" pill must not sit on screen all the way
+// to a highlight minutes ahead.
+TEST(SponsorBlock, HighlightOfferStepsAsideAfterAWhile)
+{
+    sb::HighlightOffer offer;
+    EXPECT_TRUE(offer.update(5.0, 300.0));
+    EXPECT_TRUE(offer.update(5.0, 300.0)); // paused: the window doesn't run
+    EXPECT_TRUE(offer.update(5.0 + sb::HighlightOffer::kShowSeconds - 0.1, 300.0));
+    EXPECT_FALSE(offer.update(5.0 + sb::HighlightOffer::kShowSeconds, 300.0));
+    EXPECT_FALSE(offer.update(120.0, 300.0)); // and stays aside on the way there
+}
+
+TEST(SponsorBlock, HighlightOfferComesBackOnRewindNewHighlightOrReset)
+{
+    sb::HighlightOffer offer;
+    EXPECT_TRUE(offer.update(30.0, 300.0));
+    EXPECT_FALSE(offer.update(60.0, 300.0));
+    // A small wobble back is not a rewind.
+    EXPECT_FALSE(offer.update(59.5, 300.0));
+    // Back to before it was offered: offered again.
+    EXPECT_TRUE(offer.update(10.0, 300.0));
+    EXPECT_FALSE(offer.update(25.0, 300.0));
+    // A different highlight (another video) starts its own window.
+    EXPECT_TRUE(offer.update(25.0, 400.0));
+    EXPECT_FALSE(offer.update(40.0, 400.0));
+    // Off offer (a segment under the playhead, or the jump taken) and back.
+    offer.reset();
+    EXPECT_TRUE(offer.update(40.0, 400.0));
+}
