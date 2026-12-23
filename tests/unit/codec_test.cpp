@@ -606,3 +606,96 @@ TEST(Codec, AnExactFormatPickWins)
     choice.exact_itag = 999; // gone from this answer: the usual choice
     EXPECT_EQ(yt::select_video_format(formats, choice)->itag, 137);
 }
+
+namespace
+{
+
+// An HDR upload offers an SDR and an HDR picture at each height, the HDR copy
+// (VP9 profile 2) at the higher bitrate. Nothing here shows HDR - the console
+// decoder refuses 10-bit VP9 and no converter tone-maps PQ/HLG - so the SDR
+// copy wins at every height, in every mode, and through a picked height.
+Format hdr_video(Codec codec, int height, long long bitrate)
+{
+    Format format = video(codec, height, bitrate);
+    format.hdr = true;
+    return format;
+}
+
+TEST(Codec, SdrBeatsAHigherBitrateHdrCopyAtEqualHeight)
+{
+    const std::vector<Format> formats = {
+        hdr_video(Codec::vp9, 2160, 30'000'000), video(Codec::vp9, 2160, 18'000'000),
+        hdr_video(Codec::vp9, 1080, 6'000'000), video(Codec::vp9, 1080, 3'000'000)};
+    CodecChoice console;
+    console.decode = DecodeMode::hardware;
+    console.max_height = 2160;
+    const Format *picked = yt::select_video_format(formats, console);
+    ASSERT_NE(picked, nullptr);
+    EXPECT_EQ(picked->height, 2160);
+    EXPECT_FALSE(picked->hdr);
+
+    CodecChoice menu = console;
+    menu.decode = DecodeMode::software;
+    menu.exact_height = 2160; // the quality menu's height pick
+    picked = yt::select_video_format(formats, menu);
+    ASSERT_NE(picked, nullptr);
+    EXPECT_EQ(picked->height, 2160);
+    EXPECT_FALSE(picked->hdr);
+}
+
+TEST(Codec, SdrBeatsHdrBeforeTheCodecOrder)
+{
+    // An HDR AVC copy does not exist on YouTube, but the order is explicit:
+    // SDR VP9 beats HDR AVC at one height.
+    const std::vector<Format> formats = {hdr_video(Codec::avc, 720, 4'000'000),
+                                         video(Codec::vp9, 720, 1'000'000)};
+    CodecChoice choice;
+    choice.decode = DecodeMode::software;
+    const Format *picked = yt::select_video_format(formats, choice);
+    ASSERT_NE(picked, nullptr);
+    EXPECT_EQ(picked->codec, Codec::vp9);
+}
+
+TEST(Codec, AnHdrOnlyHeightStillPlays)
+{
+    // When only an HDR picture is offered it is still better than nothing,
+    // and height still comes first: SDR never wins by dropping a step.
+    const std::vector<Format> formats = {hdr_video(Codec::vp9, 2160, 30'000'000),
+                                         video(Codec::vp9, 1440, 9'000'000)};
+    CodecChoice console;
+    console.decode = DecodeMode::hardware;
+    console.max_height = 2160;
+    const Format *picked = yt::select_video_format(formats, console);
+    ASSERT_NE(picked, nullptr);
+    EXPECT_EQ(picked->height, 2160);
+
+    CodecChoice exact = console;
+    exact.exact_itag = 0;
+    exact.exact_height = 2160;
+    picked = yt::select_video_format(formats, exact);
+    ASSERT_NE(picked, nullptr);
+    EXPECT_TRUE(picked->hdr);
+}
+
+TEST(Codec, YuvMatrixFollowsTheStreamTagThenTheHeight)
+{
+    using yt::YuvMatrix;
+    // Tagged streams: the tag decides, whatever the height.
+    EXPECT_EQ(yt::yuv_matrix_for(1, 360), YuvMatrix::bt709);
+    EXPECT_EQ(yt::yuv_matrix_for(5, 1080), YuvMatrix::bt601);
+    EXPECT_EQ(yt::yuv_matrix_for(6, 1080), YuvMatrix::bt601);
+    EXPECT_EQ(yt::yuv_matrix_for(9, 2160), YuvMatrix::bt2020);
+    EXPECT_EQ(yt::yuv_matrix_for(10, 2160), YuvMatrix::bt2020);
+    // Unspecified (2), reserved or unknown: BT.709 from 720 lines up.
+    EXPECT_EQ(yt::yuv_matrix_for(2, 720), YuvMatrix::bt709);
+    EXPECT_EQ(yt::yuv_matrix_for(2, 1080), YuvMatrix::bt709);
+    EXPECT_EQ(yt::yuv_matrix_for(2, 480), YuvMatrix::bt601);
+    EXPECT_EQ(yt::yuv_matrix_for(0, 2160), YuvMatrix::bt709);
+    EXPECT_EQ(yt::yuv_matrix_for(42, 144), YuvMatrix::bt601);
+
+    EXPECT_STREQ(yt::yuv_matrix_label(YuvMatrix::bt601), "BT.601");
+    EXPECT_STREQ(yt::yuv_matrix_label(YuvMatrix::bt709), "BT.709");
+    EXPECT_STREQ(yt::yuv_matrix_label(YuvMatrix::bt2020), "BT.2020");
+}
+
+} // namespace

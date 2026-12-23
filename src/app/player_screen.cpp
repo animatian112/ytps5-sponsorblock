@@ -1797,10 +1797,14 @@ void PlayerScreen::open_menu(PlayerChrome::Command command)
                           yt::codec_label(format->codec), format->hdr ? ", HDR" : "");
             // What the console's processor can hardly decode in time.
             // Above 1080p the console's decoder takes over (VP9): still
-            // experimental, so those picks keep a note.
-            const bool heavy = format->height > 1080;
-            options.emplace_back(std::string(line) +
-                                 (heavy ? "  (console decoder, experimental)" : ""));
+            // experimental, so those picks keep a note. An HDR pick gets its
+            // own note instead: nothing here tone-maps PQ/HLG (the picture
+            // comes out pale and grey) and the console decoder refuses 10-bit
+            // VP9, so it never takes the hardware path either.
+            const char *note = format->hdr             ? "  (HDR: no HDR output yet, looks pale)"
+                               : format->height > 1080 ? "  (console decoder, experimental)"
+                                                       : "";
+            options.emplace_back(std::string(line) + note);
             menu_heights_.push_back(format->height);
             menu_itags_.push_back(format->itag);
             if (format->itag == itag_override_)

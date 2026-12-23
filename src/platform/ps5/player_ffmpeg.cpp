@@ -16,6 +16,7 @@
 // which step failed or is too slow, and open()/update() failures are also
 // readable through error().
 
+#include "yt/codec.hpp"
 #include "yt/log.hpp"
 #include "yt/player.hpp"
 #include "yt/tuning.hpp"
@@ -313,6 +314,36 @@ bool live_starved(const Demuxer &demuxer)
     const std::int64_t wanted =
         std::min(kLiveReadAheadCap, std::max<std::int64_t>(demuxer.live->largest_segment(), 4096));
     return demuxer.live->available(demuxer.live_reader) < wanted;
+}
+
+// Tells a YUV -> RGBA converter which matrix and range the picture uses. Left
+// alone, swscale converts every picture as BT.601: YouTube's HD and 4K
+// pictures are BT.709, so the CPU path tinted them (reds toward orange, greens
+// toward yellow) while the GPU's NV12 shader already used BT.709. The range
+// swscale settled on stays (yuvj formats are full range there) unless the frame
+// itself says full range. Returns the matrix for the converter's log line.
+yt::YuvMatrix set_sws_colors(SwsContext *sws, int matrix_coefficients, int height, bool full_range)
+{
+    const yt::YuvMatrix matrix = yt::yuv_matrix_for(matrix_coefficients, height);
+    int *inverse = nullptr;
+    int *table = nullptr;
+    int source_range = 0;
+    int destination_range = 0;
+    int brightness = 0;
+    int contrast = 1 << 16;
+    int saturation = 1 << 16;
+    if (sws_getColorspaceDetails(sws, &inverse, &source_range, &table, &destination_range,
+                                 &brightness, &contrast, &saturation) < 0)
+        return matrix; // not a YUV -> RGB conversion: nothing to set
+    const int space = matrix == yt::YuvMatrix::bt709    ? SWS_CS_ITU709
+                      : matrix == yt::YuvMatrix::bt2020 ? SWS_CS_BT2020
+                                                        : SWS_CS_ITU601;
+    if (full_range)
+        source_range = 1;
+    // Also reaches the slice contexts of a threaded converter.
+    sws_setColorspaceDetails(sws, sws_getCoefficients(space), source_range, table,
+                             destination_range, brightness, contrast, saturation);
+    return matrix;
 }
 
 // The hardware path's decode and convert, off the frame thread. A depth-one
@@ -806,6 +837,9 @@ class HardwareWorker
             }
             if (sws_ == nullptr)
                 return;
+            // The decoder chip hands back limited-range NV12 with no colour
+            // tags of its own: the HD/SD convention, as the GPU shader assumes.
+            set_sws_colors(sws_, 2 /* unspecified */, source_height, false);
             sws_src_w_ = source_width;
             sws_src_h_ = source_height;
             sws_dst_w_ = width;
@@ -1125,6 +1159,10 @@ class FfmpegPlayer final : public Player
     int sws_src_w_ = 0;
     int sws_src_h_ = 0;
     int sws_src_format_ = -1;
+    // The frame's matrix_coefficients (AVColorSpace) and full-range flag the
+    // converter was given: a stream that changes either rebuilds it.
+    int sws_src_space_ = -1;
+    bool sws_src_full_ = false;
     int sws_dst_w_ = 0;
     int sws_dst_h_ = 0;
     bool sws_threaded_ = false;
@@ -2834,8 +2872,11 @@ void FfmpegPlayer::emit_video(AVFrame *frame)
         return;
     }
 
+    const int matrix_coefficients = static_cast<int>(frame->colorspace);
+    const bool full_range = frame->color_range == AVCOL_RANGE_JPEG;
     if (sws_ == nullptr || sws_src_w_ != source_width || sws_src_h_ != source_height ||
-        sws_src_format_ != frame->format || sws_dst_w_ != width || sws_dst_h_ != height)
+        sws_src_format_ != frame->format || sws_dst_w_ != width || sws_dst_h_ != height ||
+        sws_src_space_ != matrix_coefficients || sws_src_full_ != full_range)
     {
         // The conversion (and the scaling down of a big picture) runs on
         // kConvertThreads threads: on one it was the frame thread's biggest
@@ -2875,10 +2916,15 @@ void FfmpegPlayer::emit_video(AVFrame *frame)
         sws_src_w_ = source_width;
         sws_src_h_ = source_height;
         sws_src_format_ = frame->format;
+        sws_src_space_ = matrix_coefficients;
+        sws_src_full_ = full_range;
         sws_dst_w_ = width;
         sws_dst_h_ = height;
-        log::line("ffmpeg: convert %dx%d -> %dx%d RGBA (%s)", source_width, source_height, width,
-                  height, sws_threaded_ ? "threaded" : "one thread");
+        const yt::YuvMatrix matrix =
+            set_sws_colors(sws_, matrix_coefficients, source_height, full_range);
+        log::line("ffmpeg: convert %dx%d -> %dx%d RGBA (%s, %s %s range)", source_width,
+                  source_height, width, height, sws_threaded_ ? "threaded" : "one thread",
+                  yt::yuv_matrix_label(matrix), full_range ? "full" : "limited");
     }
 
     std::uint8_t *destination[4] = {video_buffers_[target].bytes.get(), nullptr, nullptr, nullptr};
