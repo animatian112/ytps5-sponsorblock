@@ -54,7 +54,17 @@ struct DecodedPicture
     // The tag passed with the unit whose picture this is (at depth 2 the
     // picture can belong to the unit before the one just decoded).
     std::int64_t tag = 0;
-    int count = 0;        // the decoder's picture count for this call (diagnostics)
+    // This slot's picture was handed out before, since the slot was last
+    // offered: a picture shown again (VP9's "show existing frame" at depth 2
+    // hands back the old slot itself instead of a copy).
+    bool repeat = false;
+    int count = 0; // the decoder's picture count for this call (diagnostics)
+    // Diagnostics for depth 2: the slot offered to this call, and whether the
+    // decoder took it (FrameBuffer.accepted) and what it reported.
+    int offered = -1;
+    bool accepted = false;
+    bool valid = false;
+    bool error_flag = false;
     bool flagged = false; // the decoder set its error flag but gave a picture
 };
 
@@ -83,6 +93,8 @@ class HardwareDecoder
     // Slots the pictures decode into in turn: a picture stays readable until
     // this many more Decode calls have run.
     int frame_slots() const;
+    // Which frame slot an output address lies in, or -1 (diagnostics).
+    int slot_of(const void *address) const;
     // One compressed access unit; on success *out describes the decoded picture
     // that now sits in the caller-owned frame slot. Depth one: the caller must
     // be done with the previous picture before submitting the next unit.
