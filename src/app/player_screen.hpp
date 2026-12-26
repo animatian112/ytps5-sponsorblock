@@ -7,6 +7,7 @@
 #include "yt/live_chat.hpp"
 
 #include "app/context.hpp"
+#include "app/playback_end.hpp"
 #include "app/player_chrome.hpp"
 #include "app/screen.hpp"
 #include "app/stats_overlay.hpp"
@@ -193,6 +194,13 @@ class PlayerScreen final : public Screen
     bool sponsor_markers_ = true;      // Settings::sb_markers the bar was painted with
     std::vector<double> skipped_ends_; // segments already skipped once (by end time)
     double resume_s_ = -1.0;           // where a reopened video continues
+    // reopen() after a quality, track or broken-stream change continues at
+    // resume_s_ even in a short video (the resume rule is for coming back).
+    bool resume_exact_ = false;
+    // A stream that broke mid-video is opened again where it stopped, a
+    // few times per video, instead of being taken as its end (issue #29).
+    StreamRetries stream_retries_;
+    float healthy_s_ = 0.0f; // seconds played since the last reopen
     std::vector<int> menu_heights_;
     std::vector<int> menu_itags_;
     std::vector<std::string> menu_tracks_;
@@ -216,7 +224,11 @@ class PlayerScreen final : public Screen
     std::uint64_t sponsor_revision_ = 0;
     std::string sponsor_here_;
     double sponsor_highlight_ = -1.0; // the highlight ahead (Triangle jumps), or -1
-    std::string sponsor_notice_for_;  // the video the whole-video label was told for
+    // How long the "Skip to highlight" pill has been up (it steps aside after
+    // a while; Triangle and the controls' button still jump).
+    yt::sponsorblock::HighlightOffer sponsor_highlight_offer_;
+    bool sponsor_pill_ = false;      // draw the Triangle pill for sponsor_here_
+    std::string sponsor_notice_for_; // the video the whole-video label was told for
 };
 
 } // namespace hui::app

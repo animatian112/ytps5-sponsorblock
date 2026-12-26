@@ -30,8 +30,11 @@ inline constexpr int kSoftwareCeilingAv1 = 480;
 // user's own cap when that is lower. 0 means the codec carries no ceiling.
 int codec_height_ceiling(Codec codec, const CodecChoice &choice);
 
-// The video format to play: at equal height AVC before VP9 before AV1 (the
-// software-decode order, not YouTube's hardware order), the highest height that
+// The video format to play: at equal height an SDR picture before an HDR one
+// (nothing here shows HDR: the console decoder refuses 10-bit VP9 and the
+// converters have no PQ/HLG tone mapping, so an HDR stream plays pale and
+// grey), then AVC before VP9 before AV1 (the software-decode order, not
+// YouTube's hardware order), the highest height that
 // fits both choice.max_height and the codec's ceiling, and the higher bitrate
 // inside one codec. The URL kinds are ranked apart: a plain URL opens as it
 // stands, while a signatureCipher format needs the descrambler first (an
@@ -55,6 +58,24 @@ const Format *select_video_format(const std::vector<Format> &formats, const Code
 // ceiling was left. nullptr becomes "none". Used for the selector's own log
 // line and available to the callers.
 std::string describe_selection(const Format *format, const CodecChoice &choice);
+
+// The YUV -> RGB matrix a decoded picture is converted with.
+enum class YuvMatrix
+{
+    bt601,  // SD (and what libswscale assumes when it is told nothing)
+    bt709,  // HD: what YouTube encodes from 720p up
+    bt2020, // HDR / wide-gamut uploads
+};
+
+// The matrix for a picture, from its matrix_coefficients code as ITU-T H.273
+// numbers it (libavutil's AVColorSpace uses the same values: 1 BT.709,
+// 2 unspecified, 5 and 6 BT.601, 9 and 10 BT.2020) and its height. A stream
+// that does not say follows the usual convention: BT.709 from 720 lines up,
+// BT.601 below (the GPU's NV12 shader converts HD as BT.709 too).
+YuvMatrix yuv_matrix_for(int matrix_coefficients, int height);
+
+// "BT.601", "BT.709" or "BT.2020", for the converter's log line.
+const char *yuv_matrix_label(YuvMatrix matrix);
 
 // The audio format to play. On a video with several sound tracks: the one
 // named by `track` (an audioTrack.id) when it is offered, else the original

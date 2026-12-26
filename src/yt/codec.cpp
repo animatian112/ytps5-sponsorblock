@@ -72,6 +72,7 @@ namespace
 // Preference among equal heights: AVC, then VP9, then AV1 - the order that
 // keeps software decoding real time. (The hardware decoder, once it lands,
 // prefers the reverse.) Ties inside one codec go to the higher bitrate.
+// An SDR picture comes before all of that (see beats_at_equal_height).
 int codec_rank(Codec codec)
 {
     switch (codec)
@@ -90,6 +91,13 @@ int codec_rank(Codec codec)
 // True when `candidate` beats `current` at the same height.
 bool beats_at_equal_height(const Format &candidate, const Format &current)
 {
+    // SDR first: an HDR upload offers both pictures at each height, and its
+    // HDR (VP9 profile 2) copy carries the higher bitrate, so the bitrate tie
+    // break alone picked it. The console decoder refuses 10-bit VP9 and the
+    // converters have no PQ/HLG tone mapping, so that copy played washed out
+    // and grey (and at 4K fell back to the CPU, which cannot keep up).
+    if (candidate.hdr != current.hdr)
+        return !candidate.hdr;
     const int rank = codec_rank(candidate.codec);
     const int current_rank = codec_rank(current.codec);
     return rank > current_rank || (rank == current_rank && candidate.bitrate > current.bitrate);
@@ -233,6 +241,39 @@ const Format *select_video_format(const std::vector<Format> &formats, const Code
         picked = plain.fallback;
     log::line("video: selection %s", describe_selection(picked, choice).c_str());
     return picked;
+}
+
+YuvMatrix yuv_matrix_for(int matrix_coefficients, int height)
+{
+    switch (matrix_coefficients)
+    {
+    case 1: // BT.709
+        return YuvMatrix::bt709;
+    case 5: // BT.470 BG (PAL BT.601)
+    case 6: // SMPTE 170M (NTSC BT.601)
+        return YuvMatrix::bt601;
+    case 9:  // BT.2020 non-constant luminance
+    case 10: // BT.2020 constant luminance (converted as non-constant)
+        return YuvMatrix::bt2020;
+    default:
+        // Unspecified, reserved or something swscale has no table for:
+        // the HD/SD convention (YouTube tags almost every stream, so this is
+        // the rare untagged upload).
+        return height >= 720 ? YuvMatrix::bt709 : YuvMatrix::bt601;
+    }
+}
+
+const char *yuv_matrix_label(YuvMatrix matrix)
+{
+    switch (matrix)
+    {
+    case YuvMatrix::bt709:
+        return "BT.709";
+    case YuvMatrix::bt2020:
+        return "BT.2020";
+    default:
+        return "BT.601";
+    }
 }
 
 namespace

@@ -16,6 +16,7 @@
 // which step failed or is too slow, and open()/update() failures are also
 // readable through error().
 
+#include "yt/codec.hpp"
 #include "yt/log.hpp"
 #include "yt/player.hpp"
 #include "yt/tuning.hpp"
@@ -25,6 +26,7 @@
 #include "platform/ps5/live_stream.hpp"
 #include "platform/ps5/range_stream.hpp"
 #include "platform/ps5/videodec.hpp"
+#include "core/picture_order.hpp"
 
 extern "C"
 {
@@ -315,6 +317,36 @@ bool live_starved(const Demuxer &demuxer)
     return demuxer.live->available(demuxer.live_reader) < wanted;
 }
 
+// Tells a YUV -> RGBA converter which matrix and range the picture uses. Left
+// alone, swscale converts every picture as BT.601: YouTube's HD and 4K
+// pictures are BT.709, so the CPU path tinted them (reds toward orange, greens
+// toward yellow) while the GPU's NV12 shader already used BT.709. The range
+// swscale settled on stays (yuvj formats are full range there) unless the frame
+// itself says full range. Returns the matrix for the converter's log line.
+yt::YuvMatrix set_sws_colors(SwsContext *sws, int matrix_coefficients, int height, bool full_range)
+{
+    const yt::YuvMatrix matrix = yt::yuv_matrix_for(matrix_coefficients, height);
+    int *inverse = nullptr;
+    int *table = nullptr;
+    int source_range = 0;
+    int destination_range = 0;
+    int brightness = 0;
+    int contrast = 1 << 16;
+    int saturation = 1 << 16;
+    if (sws_getColorspaceDetails(sws, &inverse, &source_range, &table, &destination_range,
+                                 &brightness, &contrast, &saturation) < 0)
+        return matrix; // not a YUV -> RGB conversion: nothing to set
+    const int space = matrix == yt::YuvMatrix::bt709    ? SWS_CS_ITU709
+                      : matrix == yt::YuvMatrix::bt2020 ? SWS_CS_BT2020
+                                                        : SWS_CS_ITU601;
+    if (full_range)
+        source_range = 1;
+    // Also reaches the slice contexts of a threaded converter.
+    sws_setColorspaceDetails(sws, sws_getCoefficients(space), source_range, table,
+                             destination_range, brightness, contrast, saturation);
+    return matrix;
+}
+
 // The hardware path's decode and convert, off the frame thread. A depth-one
 // Videodec2 session blocks in Decode until its picture is done (~12 ms at 4K);
 // on the frame thread that, plus the conversion, held a 4K60 stream at ~45 fps.
@@ -432,6 +464,8 @@ class HardwareWorker
         int several = 0;        // decodes reporting more than one picture
         int hidden_dropped = 0; // pictures of hidden frames, not shown
         int flagged = 0;        // pictures the decoder flagged with an error
+        int reordered = 0;      // depth 2: pictures out ahead of one fed before them
+        int shown_again = 0;    // depth 2: an existing frame shown from its own slot
     };
     Timing take_timing()
     {
@@ -478,7 +512,7 @@ class HardwareWorker
         packets_.clear();
         changed_.wait(lock, [this] { return !decoding_ && !converting_; });
         decoded_.clear();
-        shown_pts_.clear();
+        shown_.clear();
         for (Picture &picture : ready_)
             if (picture.bytes != nullptr && spare_.size() < kReady + 1)
                 spare_.push_back(Spare{std::move(picture.bytes), picture.size});
@@ -514,11 +548,32 @@ class HardwareWorker
         std::int64_t tag = 0;
         std::int64_t given = 0;
         int waiting = 0;
+        bool repeat = false; // the slot's picture was handed out before
+        int offered = -1;    // the slot offered to the call
+        bool accepted = false;
+        bool valid = false;
+        bool error_flag = false;
+        int count = 0;
+        int landed = -1; // the slot the picture came back in
     };
     static constexpr int kEvents = 10;
     Event events_[kEvents];
     int event_next_ = 0;
+    // Depth 2: the first few pictures given out of turn ask for the last
+    // decodes in the log.
+    int dumps_left_ = 4;
+    bool dump_wanted_ = false;
 
+  public:
+    bool take_dump()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool wanted = dump_wanted_;
+        dump_wanted_ = false;
+        return wanted;
+    }
+
+  private:
   public:
     void log_recent(double time_base)
     {
@@ -526,13 +581,16 @@ class HardwareWorker
         for (int i = 0; i < kEvents; ++i)
         {
             const Event &e = events_[(event_next_ + i) % kEvents];
-            log::line("ffmpeg:   decode unit %.3f %s %d B -> %s picture %llx tag %.3f, given "
+            log::line("ffmpeg:   decode unit %.3f %s %d B -> %s picture %llx%s tag %.3f, given "
                       "%.3f (%d waiting)",
                       static_cast<double>(e.packet_pts) * time_base, e.shows ? "shows" : "hidden",
                       e.bytes, e.ok ? "ok" : "FAILED",
                       static_cast<unsigned long long>(e.address & 0xffffffffull),
-                      static_cast<double>(e.tag) * time_base,
+                      e.repeat ? " (again)" : "", static_cast<double>(e.tag) * time_base,
                       static_cast<double>(e.given) * time_base, e.waiting);
+            log::line("ffmpeg:     slot offered %d %s, landed %d; valid %d error %d pictures %d",
+                      e.offered, e.accepted ? "accepted" : "NOT accepted", e.landed,
+                      e.valid ? 1 : 0, e.error_flag ? 1 : 0, e.count);
         }
     }
 
@@ -596,11 +654,7 @@ class HardwareWorker
                 packet_bytes = packet->size;
                 packet_shows = vp9_shows_picture(packet->data, packet->size);
                 if (packet_shows)
-                {
-                    shown_pts_.push_back(packet->pts);
-                    if (shown_pts_.size() > 16) // out of step: start over
-                        shown_pts_.pop_front();
-                }
+                    shown_.unit_shows(packet->pts);
             }
             Decoded decoded;
             decoded.pts = packet->pts;
@@ -612,12 +666,25 @@ class HardwareWorker
             // it is a future frame, shown later by a "show existing frame"
             // unit, and must not be shown here.
             bool hidden_out = false;
+            // ...unless the slot was handed out before: at depth 2 the
+            // decoder shows an existing frame (the alternate reference, at
+            // last) by giving back its own slot, which still carries the
+            // hidden unit's empty tag. Dropped, that frame went missing and
+            // the frames around a big change (a cut, a keyframe) showed out
+            // of step. It takes the showing unit's time instead.
+            bool shown_again = false;
             if (decoded.ok && decoded.picture.address != nullptr &&
                 decoded.picture.tag == AV_NOPTS_VALUE)
-                hidden_out = true;
+            {
+                if (decoded.picture.repeat)
+                    shown_again = true;
+                else
+                    hidden_out = true;
+            }
             // The picture's time: the oldest unit that shows one and has
             // not had its picture yet (at depth 2, often the one before; a
             // "show existing frame" unit shows a picture decoded earlier).
+            // At depth 2 the picture's own tag wins when it is waiting.
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 Event event;
@@ -627,24 +694,39 @@ class HardwareWorker
                 event.ok = decoded.ok;
                 event.address = reinterpret_cast<std::uintptr_t>(decoded.picture.address);
                 event.tag = decoded.picture.tag;
-                event.waiting = static_cast<int>(shown_pts_.size());
+                event.repeat = decoded.picture.repeat;
+                event.offered = decoded.picture.offered;
+                event.accepted = decoded.picture.accepted;
+                event.valid = decoded.picture.valid;
+                event.error_flag = decoded.picture.error_flag;
+                event.count = decoded.picture.count;
+                event.landed = decoder_->slot_of(decoded.picture.address);
+                event.waiting = static_cast<int>(shown_.waiting());
                 if (hidden_out)
                     decoded.picture.address = nullptr;
                 // A unit meant to show a picture that failed gives none: its
                 // time leaves the queue too, or every picture after it would
                 // carry the time of the one before.
-                if (!decoded.ok && packet_shows && !shown_pts_.empty() &&
-                    shown_pts_.back() == packet_pts)
-                    shown_pts_.pop_back();
+                if (!decoded.ok && packet_shows)
+                    shown_.unit_failed(packet_pts);
                 if (decoded.ok && decoded.picture.address != nullptr)
                 {
-                    if (!shown_pts_.empty())
+                    // At depth 2 a picture can come out ahead of one fed
+                    // before it (issue #24): its own tag says which it is.
+                    const hui::ShownTimes::Taken taken =
+                        shown_.take(decoded.picture.tag, decoder_->depth() > 1);
+                    decoded.pts = taken.time;
+                    if (taken.reordered)
                     {
-                        decoded.pts = shown_pts_.front();
-                        shown_pts_.pop_front();
+                        ++timing_.reordered;
+                        if (dumps_left_ > 0)
+                        {
+                            --dumps_left_;
+                            dump_wanted_ = true;
+                        }
                     }
-                    else
-                        decoded.pts = decoded.picture.tag;
+                    if (shown_again)
+                        ++timing_.shown_again;
                     // A picture with no time at all cannot be placed: shown at
                     // once it would be an extra frame out of step.
                     if (decoded.pts == AV_NOPTS_VALUE)
@@ -806,6 +888,9 @@ class HardwareWorker
             }
             if (sws_ == nullptr)
                 return;
+            // The decoder chip hands back limited-range NV12 with no colour
+            // tags of its own: the HD/SD convention, as the GPU shader assumes.
+            set_sws_colors(sws_, 2 /* unspecified */, source_height, false);
             sws_src_w_ = source_width;
             sws_src_h_ = source_height;
             sws_dst_w_ = width;
@@ -920,7 +1005,7 @@ class HardwareWorker
     bool converting_ = false;
     std::vector<AVPacket *> packets_;
     std::deque<Decoded> decoded_;
-    std::deque<std::int64_t> shown_pts_; // units that show a picture, not yet out
+    hui::ShownTimes shown_; // units that show a picture, not yet out
     std::vector<Picture> ready_;
     std::vector<Spare> spare_;
     Timing timing_;
@@ -1125,6 +1210,10 @@ class FfmpegPlayer final : public Player
     int sws_src_w_ = 0;
     int sws_src_h_ = 0;
     int sws_src_format_ = -1;
+    // The frame's matrix_coefficients (AVColorSpace) and full-range flag the
+    // converter was given: a stream that changes either rebuilds it.
+    int sws_src_space_ = -1;
+    bool sws_src_full_ = false;
     int sws_dst_w_ = 0;
     int sws_dst_h_ = 0;
     bool sws_threaded_ = false;
@@ -1158,46 +1247,9 @@ class FfmpegPlayer final : public Player
         int buffer = -1;
         double pts = 0.0;
     };
-    // Fixed-capacity FIFO of decoded pictures; never allocates.
-    struct PictureQueue
-    {
-        std::array<QueuedPicture, kVideoQueueDepth> slots{};
-        std::size_t head = 0;
-        std::size_t count = 0;
-
-        bool empty() const
-        {
-            return count == 0;
-        }
-        std::size_t size() const
-        {
-            return count;
-        }
-        void clear()
-        {
-            head = 0;
-            count = 0;
-        }
-        QueuedPicture &front()
-        {
-            return slots[head];
-        }
-        void pop()
-        {
-            head = (head + 1) % kVideoQueueDepth;
-            --count;
-        }
-        bool push(const QueuedPicture &picture)
-        {
-            if (count >= kVideoQueueDepth)
-            {
-                return false;
-            }
-            slots[(head + count) % kVideoQueueDepth] = picture;
-            ++count;
-            return true;
-        }
-    };
+    // Fixed-capacity FIFO of decoded pictures; never allocates
+    // (core/picture_order.hpp, where its ordering is unit-tested).
+    using PictureQueue = hui::PictureQueue<QueuedPicture, kVideoQueueDepth>;
     // One reusable RGBA picture; the bytes come from nothrow new.
     struct VideoBuffer
     {
@@ -1283,6 +1335,7 @@ class FfmpegPlayer final : public Player
     int hardware_missing_ = 0;              // frames skipped between pictures (diagnostics)
     int hardware_out_of_order_ = 0;         // pictures earlier than the one before
     int hardware_out_of_order_dropped_ = 0; // ... of them left out (diagnostics)
+    int hardware_put_in_order_ = 0;         // ... of them queued at their own place (depth 2)
     int hardware_queue_empty_ = 0;          // presents that found no picture queued (5-second line)
     bool hardware_wait_key_ = false;        // after a seek: packets until a keyframe are skipped
     int hardware_skipped_to_key_ = 0;
@@ -2295,12 +2348,18 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
                   picture.source_height, picture.pitch, picture.slot_size, picture.width,
                   picture.height, picture.nv12 ? "NV12" : "RGBA");
     ++hardware_pictures_;
+    if (hardware_worker_->take_dump() && video_.stream != nullptr)
+    {
+        log::line("ffmpeg: depth 2 picture out of turn; the last decodes:");
+        hardware_worker_->log_recent(av_q2d(video_.stream->time_base));
+    }
     const double pts =
         picture.pts == AV_NOPTS_VALUE || video_.stream == nullptr
             ? (frame_seen_ ? last_video_pts_ + 1.0 / 30.0 : 0.0)
             : static_cast<double>(picture.pts) * av_q2d(video_.stream->time_base) - pts_origin_;
     // Diagnostics: pictures that never came out (a jump past one frame's
     // step) and pictures out of order.
+    bool in_order = false; // queued at its own time, ahead of later pictures
     if (frame_seen_ && video_.stream != nullptr && video_seek_target_ < 0.0)
     {
         const AVRational rate = video_.stream->avg_frame_rate;
@@ -2317,11 +2376,20 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
                           last_video_pts_);
                 hardware_worker_->log_recent(av_q2d(video_.stream->time_base));
             }
+            // At depth 2 a picture can come out after one that is shown
+            // later (issue #24). While it is still ahead of the picture on
+            // screen it goes into the queue at its own place, not behind.
+            const bool behind_screen = picture_presented_ && pts <= exposed_pts_;
+            if (gap > -1.0 && hardware_ != nullptr && hardware_->depth() > 1 && !behind_screen)
+            {
+                ++hardware_put_in_order_;
+                in_order = true;
+            }
             // A picture a little behind the one on screen is late: shown now
             // it would jump back a frame and then forward again (judder).
             // A big step back is a new start (a loop, a restarted stream)
             // and is shown.
-            if (gap > -1.0)
+            else if (gap > -1.0)
             {
                 ++hardware_out_of_order_dropped_;
                 hardware_worker_->recycle(std::move(picture.bytes), picture.size);
@@ -2392,12 +2460,16 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
         release_video_buffer(video_queue_.front().buffer);
         video_queue_.pop();
     }
-    if (!video_queue_.push(QueuedPicture{target, pts}))
+    const bool queued = in_order ? video_queue_.insert_in_order(QueuedPicture{target, pts})
+                                 : video_queue_.push(QueuedPicture{target, pts});
+    if (!queued)
     {
         release_video_buffer(target);
         return;
     }
-    last_video_pts_ = pts;
+    // The newest time queued: a picture put back in order is behind it.
+    if (!in_order)
+        last_video_pts_ = pts;
     if (!frame_seen_)
         log::line("ffmpeg: first frame %dx%d pts=%.2f", width, height, pts);
     frame_seen_ = true;
@@ -2409,15 +2481,17 @@ void FfmpegPlayer::queue_hardware_picture(HardwareWorker::Picture &picture)
         log::line("ffmpeg: hardware %llu pictures; last 5 s: %d decodes %.1f ms avg %.1f max, "
                   "%d converts %.1f ms avg %.1f max, ahead-full %d, queue empty %d times; "
                   "no picture %d (hidden %d), flagged %d, several %d, missing %d, out of "
-                  "order %d (%d left out)",
+                  "order %d (%d left out, %d put in order), reordered by tag %d, shown again %d",
                   static_cast<unsigned long long>(hardware_pictures_), t.decodes,
                   t.decodes > 0 ? static_cast<double>(t.decode_us) / 1000.0 / t.decodes : 0.0,
                   static_cast<double>(t.decode_max_us) / 1000.0, t.converts,
                   t.converts > 0 ? static_cast<double>(t.convert_us) / 1000.0 / t.converts : 0.0,
                   static_cast<double>(t.convert_max_us) / 1000.0, t.waits_for_room,
                   hardware_queue_empty_, t.no_picture, t.hidden_dropped, t.flagged, t.several,
-                  hardware_missing_, hardware_out_of_order_, hardware_out_of_order_dropped_);
+                  hardware_missing_, hardware_out_of_order_, hardware_out_of_order_dropped_,
+                  hardware_put_in_order_, t.reordered, t.shown_again);
         hardware_out_of_order_dropped_ = 0;
+        hardware_put_in_order_ = 0;
         hardware_queue_empty_ = 0;
         hardware_missing_ = 0;
         hardware_out_of_order_ = 0;
@@ -2834,8 +2908,11 @@ void FfmpegPlayer::emit_video(AVFrame *frame)
         return;
     }
 
+    const int matrix_coefficients = static_cast<int>(frame->colorspace);
+    const bool full_range = frame->color_range == AVCOL_RANGE_JPEG;
     if (sws_ == nullptr || sws_src_w_ != source_width || sws_src_h_ != source_height ||
-        sws_src_format_ != frame->format || sws_dst_w_ != width || sws_dst_h_ != height)
+        sws_src_format_ != frame->format || sws_dst_w_ != width || sws_dst_h_ != height ||
+        sws_src_space_ != matrix_coefficients || sws_src_full_ != full_range)
     {
         // The conversion (and the scaling down of a big picture) runs on
         // kConvertThreads threads: on one it was the frame thread's biggest
@@ -2875,10 +2952,15 @@ void FfmpegPlayer::emit_video(AVFrame *frame)
         sws_src_w_ = source_width;
         sws_src_h_ = source_height;
         sws_src_format_ = frame->format;
+        sws_src_space_ = matrix_coefficients;
+        sws_src_full_ = full_range;
         sws_dst_w_ = width;
         sws_dst_h_ = height;
-        log::line("ffmpeg: convert %dx%d -> %dx%d RGBA (%s)", source_width, source_height, width,
-                  height, sws_threaded_ ? "threaded" : "one thread");
+        const yt::YuvMatrix matrix =
+            set_sws_colors(sws_, matrix_coefficients, source_height, full_range);
+        log::line("ffmpeg: convert %dx%d -> %dx%d RGBA (%s, %s %s range)", source_width,
+                  source_height, width, height, sws_threaded_ ? "threaded" : "one thread",
+                  yt::yuv_matrix_label(matrix), full_range ? "full" : "limited");
     }
 
     std::uint8_t *destination[4] = {video_buffers_[target].bytes.get(), nullptr, nullptr, nullptr};

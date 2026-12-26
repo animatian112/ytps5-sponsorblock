@@ -130,6 +130,143 @@ TEST(Mixer, StealsOldestVoiceWhenFullAndDropsWhenQueueFull)
     EXPECT_GT(mixer.dropped_commands(), 0u);
 }
 
+// #33: the video's stream stays attached at full gain the whole session, so
+// these drive a ring the way the player does and check which silences count.
+struct GapRig
+{
+    Mixer mixer;
+    StreamRing ring{1u << 14};
+    std::vector<float> sound = std::vector<float>(1024 * 2, 0.25f);
+    GapRig()
+    {
+        mixer.attach_stream(1, &ring);
+        mixer.set_stream_gain(1, 1.0f, 0.0f);
+        grains(1); // the gain ramps inside a grain; settle it before a test
+    }
+    void grains(int count)
+    {
+        for (int i = 0; i < count; ++i)
+            render(mixer, 256);
+    }
+    void feed(std::size_t frames)
+    {
+        ASSERT_LE(frames, std::size_t{1024});
+        ring.write(sound.data(), frames);
+    }
+};
+
+TEST(MixerGaps, IdleStreamWithNoVideoCountsNothing)
+{
+    GapRig rig;
+    rig.grains(1875); // 10 s of menus at the console's 256-frame grain
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+}
+
+TEST(MixerGaps, StarvedGrainsBetweenSoundAreCounted)
+{
+    GapRig rig;
+    rig.feed(512);
+    rig.grains(2);                               // plays the 512 frames
+    rig.grains(3);                               // the decoder fell behind: three silent grains
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u); // not yet known to be a gap
+    rig.feed(512);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 3u);
+}
+
+TEST(MixerGaps, ShortGrainCountsOnce)
+{
+    GapRig rig;
+    rig.feed(300); // one full grain, then 44 frames and silence
+    rig.grains(2);
+    rig.feed(512);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 1u);
+}
+
+TEST(MixerGaps, PausedAndPrimingGrainsAreNotGaps)
+{
+    GapRig rig;
+    rig.feed(512);
+    rig.ring.set_paused(true); // priming or a pause holds the sound
+    rig.grains(200);
+    rig.ring.set_paused(false);
+    rig.grains(2);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+}
+
+TEST(MixerGaps, PauseDuringAGapDropsIt)
+{
+    GapRig rig;
+    rig.feed(256);
+    rig.grains(1);
+    rig.grains(4); // dry, waiting to see whether sound returns
+    rig.ring.set_paused(true);
+    rig.grains(1);
+    rig.ring.set_paused(false);
+    rig.feed(256);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+}
+
+TEST(MixerGaps, SilenceAfterADrainIsNotAGap)
+{
+    GapRig rig;
+    rig.feed(1024);
+    rig.grains(1);
+    rig.ring.drain(); // a seek or the video left: the rest is cut on purpose
+    rig.grains(50);
+    rig.feed(256);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+    // A real gap after the drain still counts.
+    rig.grains(2);
+    rig.feed(256);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 2u);
+}
+
+TEST(MixerGaps, EndedVideoThenNextVideoCountsNothing)
+{
+    GapRig rig;
+    rig.feed(512);
+    rig.grains(2);
+    rig.grains(500); // the video ended and the menus are back
+    // The next video primes (a pause) before its sound starts.
+    rig.ring.set_paused(true);
+    rig.feed(512);
+    rig.grains(3);
+    rig.ring.set_paused(false);
+    rig.grains(2);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+}
+
+TEST(MixerGaps, MutedStreamCountsNothing)
+{
+    GapRig rig;
+    rig.feed(256);
+    rig.grains(1);
+    rig.mixer.set_stream_gain(1, 0.0f, 0.0f);
+    rig.grains(5);
+    rig.mixer.set_stream_gain(1, 1.0f, 0.0f);
+    rig.feed(256);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+}
+
+TEST(MixerGaps, SwappedRingStartsFresh)
+{
+    GapRig rig;
+    StreamRing other(1u << 12);
+    rig.feed(256);
+    rig.grains(1);
+    rig.grains(3); // dry on the first ring
+    rig.mixer.swap_stream(1, &other);
+    other.write(rig.sound.data(), 256);
+    rig.grains(1);
+    EXPECT_EQ(rig.mixer.stream_underruns(), 0u);
+}
+
 TEST(Wav, DecodesMono16AndStereo24)
 {
     auto mono = decode_wav(wav_bytes(1, 16, 48000, {16384, -16384}));
