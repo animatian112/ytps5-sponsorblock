@@ -39,3 +39,35 @@ TEST(Version, TellsAGameInstallFromAMediaOne)
     EXPECT_FALSE(hui::is_game_category(R"({"applicationCategoryType": 65536})"));
     EXPECT_FALSE(hui::is_game_category(R"({"titleId": "PPSA98260"})"));
 }
+
+TEST(Version, ReadsTheBuildLabelOfAPullRequestBuild)
+{
+    // tools/build.sh writes it with printf '%s\n'.
+    EXPECT_EQ(hui::build_label("PR 31, 1a2b3c4\n"), "PR 31, 1a2b3c4");
+    EXPECT_EQ(hui::build_label("PR 31, 1a2b3c4"), "PR 31, 1a2b3c4");
+    EXPECT_EQ(hui::build_label("PR 31, 1a2b3c4\r\n"), "PR 31, 1a2b3c4");
+    EXPECT_EQ(hui::build_label("nightly_2026-12.14 #3\nsecond line ignored"),
+              "nightly_2026-12.14 #3");
+}
+
+TEST(Version, IgnoresADamagedOrMissingBuildLabel)
+{
+    EXPECT_EQ(hui::build_label(""), "");
+    EXPECT_EQ(hui::build_label("\n"), "");
+    EXPECT_EQ(hui::build_label("PR 31; rm -rf"), "");      // ';' is outside the charset
+    EXPECT_EQ(hui::build_label("PR \xE2\x80\x94 31"), ""); // so is anything non-ASCII
+    EXPECT_EQ(hui::build_label(std::string(41, 'a')), ""); // longer than build.sh allows
+    EXPECT_EQ(hui::build_label(std::string(40, 'a')), std::string(40, 'a'));
+    EXPECT_EQ(hui::read_build_label("/nonexistent/build-label.txt"), "");
+}
+
+TEST(Version, DescribesReleaseAndTestBuildsApart)
+{
+    EXPECT_EQ(hui::describe_build("01.000.220", "Dec 14 2026 02:56:56", ""),
+              "01.000.220  Dec 14 2026 02:56:56");
+    EXPECT_EQ(hui::describe_build("01.000.220", "Dec 14 2026 02:56:56", "PR 31, 1a2b3c4"),
+              "01.000.220  Dec 14 2026 02:56:56  (PR 31, 1a2b3c4)");
+    EXPECT_EQ(hui::describe_build("", "Dec 14 2026 02:56:56", ""), "Dec 14 2026 02:56:56");
+    EXPECT_EQ(hui::describe_build("", "Dec 14 2026 02:56:56", "PR 9, abcdef0"),
+              "Dec 14 2026 02:56:56  (PR 9, abcdef0)");
+}
