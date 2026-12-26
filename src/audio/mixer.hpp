@@ -94,7 +94,10 @@ class Mixer
     {
         return active_.load(std::memory_order_relaxed);
     }
-    // Grains where an audible stream ran dry (the decoder fell behind).
+    // Grains where an audible stream ran dry (the decoder fell behind) and
+    // its sound then came back. Silence that never ends in sound (no video
+    // open, a video left) is a stream that stopped, not a gap; neither are
+    // grains held by a pause or priming, nor ones cut by a drain.
     std::uint64_t stream_underruns() const
     {
         return underruns_.load(std::memory_order_relaxed);
@@ -148,6 +151,7 @@ class Mixer
 
     bool post(const Command &command);
     void render_chunk(std::int16_t *out, int frames);
+    void track_gap(std::size_t slot, int got, int frames);
     void apply(const Command &command);
     Voice &allocate_voice();
     static float tone_sample(Voice &voice);
@@ -169,6 +173,12 @@ class Mixer
     std::array<float, kStreams> stream_step_{};
     std::array<std::array<float, kMaxGrain * 2>, kStreams> stream_buffer_{};
     std::atomic<std::uint64_t> underruns_{0};
+    // Gap bookkeeping, audio thread only. A stream is flowing once a grain
+    // got sound; starved grains after that wait in dry_grains_ and are
+    // counted only when sound returns, so a stopped stream adds nothing.
+    std::array<bool, kStreams> flowing_{};
+    std::array<std::uint64_t, kStreams> dry_grains_{};
+    std::array<std::uint64_t, kStreams> seen_drains_{};
 };
 
 } // namespace hui::audio

@@ -112,6 +112,14 @@ class StreamRing
     void drain()
     {
         drop_until_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+        drains_.fetch_add(1, std::memory_order_release);
+    }
+    // How many drains were posted, ever. The mixer compares it between grains:
+    // silence across a drain (a seek, a video left) was asked for, so it is
+    // not a gap in the sound.
+    std::uint64_t drains() const
+    {
+        return drains_.load(std::memory_order_acquire);
     }
 
     // Holds the frames in place (read() hands out none) until unpaused.
@@ -144,6 +152,7 @@ class StreamRing
     std::atomic<std::size_t> drop_until_{0}; // frames to skip, set by drain()
     std::atomic<std::uint64_t> written_{0};
     std::atomic<std::uint64_t> read_{0};
+    std::atomic<std::uint64_t> drains_{0};
 };
 
 } // namespace hui::audio
