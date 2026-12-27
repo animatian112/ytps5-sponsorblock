@@ -60,6 +60,7 @@ A PlayStation Media Remote, or a TV remote over HDMI Device Link, drives the app
 | Arrows | Navigate |
 | OK | Confirm (follows the Confirm/Back swap in Settings) |
 | Back | Back / leave the player |
+| Menu | Open the menu for the focused video, like holding X |
 | Play / Pause / Play-pause | Start or stop playback, wherever the focus is |
 | Rewind / Fast-forward | Skip by the player's seek step; press again to go further |
 

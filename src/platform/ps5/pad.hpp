@@ -85,6 +85,10 @@ class Pad
     RemoteSource remotes_[kRemoteSources];
     std::uint64_t frame_ = 0;
     std::uint32_t last_remote_held_ = 0;
+    // A remote can be the pad the console hands back on the standard port.
+    // Latched by the first known remote key code there; its Options must not
+    // quit the app.
+    bool standard_is_remote_ = false;
     int handle_ = -1;
     bool owns_pad_ = false;
     int user_ = -1;

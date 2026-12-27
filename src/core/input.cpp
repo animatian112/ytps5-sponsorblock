@@ -50,6 +50,10 @@ std::uint32_t remote_key_bits(std::uint8_t key)
         return pad_bits::kCross;
     case 15: // back
         return pad_bits::kCircle;
+    case 18: // menu
+    case 27: // context menu
+        // Square, not Options: Options quits the app.
+        return pad_bits::kSquare;
     case 22: // play
     case 26: // pause
     case 45: // play/pause

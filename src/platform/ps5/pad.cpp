@@ -121,13 +121,22 @@ extern "C"
 namespace
 {
 
+// A remote's menu button also arrives as Options, which quits the app. It opens
+// the card menu instead, like the key code the same button sends.
+std::uint32_t menu_not_quit(std::uint32_t bits)
+{
+    if ((bits & hui::pad_bits::kOptions) == 0)
+        return bits;
+    return (bits & ~hui::pad_bits::kOptions) | hui::pad_bits::kSquare;
+}
+
 // A remote's sample as pad bits: its button word plus its key byte.
 std::uint32_t remote_bits(const RawPadSample &sample, bool system_has_screen)
 {
     if (!hui::remote_input_is_ours(sample.buttons, system_has_screen))
         return 0;
-    return (sample.buttons & ~hui::pad_bits::kIntercepted) |
-           hui::remote_key_bits(sample.remote_keys[kRemoteKeyIndex]);
+    return menu_not_quit((sample.buttons & ~hui::pad_bits::kIntercepted) |
+                         hui::remote_key_bits(sample.remote_keys[kRemoteKeyIndex]));
 }
 
 // Fails open: on a console where the import is missing, the other answer would
@@ -391,6 +400,7 @@ void Pad::close()
         source = RemoteSource{};
     }
     last_remote_held_ = 0;
+    standard_is_remote_ = false;
     frame_ = 0;
     if (owns_user_service_)
         sceUserServiceTerminate();
@@ -413,13 +423,30 @@ std::size_t Pad::read(std::span<PadSample> out)
     const std::size_t room = out.size() > 2 ? out.size() - 2 : out.size();
     RawPadSample raw[64];
     const int limit = static_cast<int>(room < 64 ? room : 64);
+    const bool system_screen = system_has_screen();
     int count = handle_ >= 0 ? scePadRead(handle_, raw, limit) : 0;
     if (count < 0 || count > limit)
         count = 0;
 
+    // With no controller paired, the pad the console hands back on the standard
+    // port is the remote itself, key byte and all. A known key code there is the
+    // only evidence of that, and it decides before the sample carrying it is
+    // read, so the first menu press already counts.
+    for (int i = 0; i < count; ++i)
+    {
+        const std::uint8_t key = raw[i].remote_keys[kRemoteKeyIndex];
+        if (!standard_is_remote_ && hui::remote_key_bits(key) != 0)
+        {
+            standard_is_remote_ = true;
+            sys::log("[HUI] pad the standard port is a media remote");
+            yt::log::line("remote: the standard port is a media remote");
+        }
+        if (standard_is_remote_)
+            raw[i].buttons = remote_bits(raw[i], system_screen);
+    }
+
     // Remote buttons merge in as held state, so the other device's sample in
     // between never reads as a release. Each source keeps its own level.
-    const bool system_screen = system_has_screen();
     std::uint32_t remote_held = 0;
     std::uint32_t remote_taps = 0;
     bool remote_connected = false;
