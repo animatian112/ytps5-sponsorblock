@@ -70,6 +70,13 @@ in front; treat it as the system's only when `sceSystemServiceGetStatus` says
 the system has the screen, and treat a failed call as "the app has it" — the
 other way round silently swallows every remote key.
 
+Input that nothing maps is logged, once per port, key code and set of unknown
+button bits, as a `remote: unmapped input` line in `yt.log` that carries all
+fifteen key bytes (at most 32 such lines a run). That is how an unsupported
+device, such as a Bluetooth keyboard driven by a universal remote, shows what
+it sends; no such line at all while its keys are pressed means they never
+reach `scePad`.
+
 ## Networking and TLS
 
 For sockets, include the public SDK's standard networking headers and follow the

@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace
@@ -122,6 +123,29 @@ bool any_holds(const std::vector<PadSample> &samples, std::size_t count, std::ui
             return true;
     }
     return false;
+}
+
+// yt.log lines are kept in memory too (yt::log::recent), file or no file. A
+// marker line lets a test look only at what came after it.
+void mark_log()
+{
+    yt::log::line("pad-test: mark");
+}
+
+// The lines logged since the last mark_log() that contain needle.
+std::vector<std::string> logged_since_mark(const char *needle)
+{
+    std::string lines[16];
+    const std::size_t count = yt::log::recent(lines, 16);
+    std::vector<std::string> found;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (lines[i].find("pad-test: mark") != std::string::npos)
+            found.clear();
+        else if (lines[i].find(needle) != std::string::npos)
+            found.push_back(lines[i]);
+    }
+    return found;
 }
 
 } // namespace
@@ -447,6 +471,123 @@ TEST(Pad, AConsoleWithNoRemoteKeepsWorkingAndStopsAsking)
     g_standard.queue.push_back(make_sample(bits::kCross));
     const std::size_t count = pad.read(out);
     EXPECT_NE(last_buttons(out, count) & bits::kCross, 0u);
+    pad.close();
+}
+
+// ---- Input nothing maps ----
+//
+// A Bluetooth keyboard, as universal remotes drive the console, sends keys the
+// app has no layout for yet. What it sends is logged once per pattern, so a
+// report's yt.log can say which codes arrive, and where.
+
+TEST(Pad, AnUnmappedRemoteKeyCodeIsLoggedOnce)
+{
+    reset();
+    g_standard.available = true;
+    g_system16.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    mark_log();
+    std::vector<PadSample> out(64);
+    g_system16.queue.push_back(make_sample(0, 82));
+    g_system16.queue.push_back(make_sample(0, 0));
+    pad.read(out);
+    g_system16.queue.push_back(make_sample(0, 82)); // the same key again
+    pad.read(out);
+    const auto lines = logged_since_mark("unmapped input");
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_NE(lines[0].find("user=0xff port=16 key=82"), std::string::npos) << lines[0];
+    // All fifteen key bytes, with the code at index 3 (offset 0x6c).
+    EXPECT_NE(lines[0].find("bytes=000000520000"), std::string::npos) << lines[0];
+    pad.close();
+}
+
+TEST(Pad, MappedKeysAndIdleSamplesLogNothing)
+{
+    reset();
+    g_standard.available = true;
+    g_system16.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    mark_log();
+    std::vector<PadSample> out(64);
+    g_system16.queue.push_back(make_sample(bits::kUp, 13));
+    g_system16.queue.push_back(make_sample(0, 0));
+    g_standard.queue.push_back(make_sample(bits::kCross));
+    pad.read(out);
+    EXPECT_TRUE(logged_since_mark("unmapped input").empty());
+    pad.close();
+}
+
+TEST(Pad, UnknownButtonBitsFromARemoteAreLogged)
+{
+    reset();
+    g_standard.available = true;
+    g_user16.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    mark_log();
+    std::vector<PadSample> out(64);
+    g_user16.queue.push_back(make_sample(0x00010000u | bits::kDown));
+    pad.read(out);
+    const auto lines = logged_since_mark("unmapped input");
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_NE(lines[0].find("port=16"), std::string::npos) << lines[0];
+    EXPECT_NE(lines[0].find("unknown=0x00010000"), std::string::npos) << lines[0];
+    pad.close();
+}
+
+TEST(Pad, TheControllerPortLogsOnlyItsKeyByte)
+{
+    reset();
+    g_standard.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    mark_log();
+    std::vector<PadSample> out(64);
+    // A DualSense's spare button bits are its own business...
+    g_standard.queue.push_back(make_sample(0x00010000u));
+    pad.read(out);
+    EXPECT_TRUE(logged_since_mark("unmapped input").empty());
+    // ...but a key code here means a remote or keyboard landed on this port.
+    g_standard.queue.push_back(make_sample(0, 41));
+    pad.read(out);
+    const auto lines = logged_since_mark("unmapped input");
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_NE(lines[0].find("port=0 key=41"), std::string::npos) << lines[0];
+    pad.close();
+}
+
+TEST(Pad, UnmappedInputLoggingStopsAtItsCap)
+{
+    reset();
+    g_standard.available = true;
+    g_system16.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    std::vector<PadSample> out(64);
+    // Codes 100..131 are 32 new patterns; none of them is mapped.
+    for (unsigned key = 100; key < 132; ++key)
+    {
+        ASSERT_EQ(hui::remote_key_bits(static_cast<std::uint8_t>(key)), 0u);
+        g_system16.queue.push_back(make_sample(0, key));
+        pad.read(out);
+    }
+    mark_log();
+    for (unsigned key = 132; key < 135; ++key)
+    {
+        g_system16.queue.push_back(make_sample(0, key));
+        pad.read(out);
+    }
+    EXPECT_TRUE(logged_since_mark("unmapped input user").empty());
+    EXPECT_EQ(logged_since_mark("more unmapped input").size(), 1u);
+    pad.close();
+    // Closing starts over: the next pad logs again.
+    ASSERT_TRUE(pad.open());
+    mark_log();
+    g_system16.queue.push_back(make_sample(0, 132));
+    pad.read(out);
+    EXPECT_EQ(logged_since_mark("unmapped input user").size(), 1u);
     pad.close();
 }
 } // namespace
