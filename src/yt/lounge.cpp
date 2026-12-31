@@ -112,6 +112,11 @@ struct Lounge::Impl
     // Session (worker side, guarded by mutex where the sender reads it).
     std::string screen_id;
     std::string device_id;
+    // The screen id came from lounge.txt, not from YouTube in this run. Only
+    // then can a refused code mean YouTube retired it (#46), so a new id is
+    // asked for at most once: a refusal that survives a fresh id is YouTube's
+    // answer to this console, not to the id.
+    bool screen_from_file = false;
     std::string token;
     std::string sid;
     std::string gsessionid;
@@ -166,16 +171,19 @@ struct Lounge::Impl
     }
 
     // ---- setup ----
-    bool load_ids()
+    // read_saved false asks YouTube for a new screen id even when lounge.txt
+    // has one (the device id is kept either way).
+    bool load_ids(bool read_saved = true)
     {
         std::string data;
-        if (hui::save::read_file(data_root + "/lounge.txt", &data, 4096))
+        if (read_saved && hui::save::read_file(data_root + "/lounge.txt", &data, 4096))
         {
             const std::size_t tab = data.find('\t');
             if (tab != std::string::npos)
             {
                 screen_id = data.substr(0, tab);
                 device_id = data.substr(tab + 1);
+                screen_from_file = !screen_id.empty();
                 while (!device_id.empty() && (device_id.back() == '\n' || device_id.back() == '\r'))
                     device_id.pop_back();
             }
@@ -198,6 +206,7 @@ struct Lounge::Impl
             screen_id = response.body;
             while (!screen_id.empty() && (screen_id.back() == '\n' || screen_id.back() == ' '))
                 screen_id.pop_back();
+            screen_from_file = false;
         }
         (void)hui::save::write_atomic(data_root + "/lounge.txt",
                                       screen_id + '\t' + device_id + '\n');
@@ -223,7 +232,8 @@ struct Lounge::Impl
         return !token.empty();
     }
 
-    void fetch_code()
+    // The HTTP status of the answer (0 when it never came).
+    long fetch_code()
     {
         const std::string body = "access_type=permanent&app=" + std::string(kApp) +
                                  "&lounge_token=" + encode(token) +
@@ -248,6 +258,32 @@ struct Lounge::Impl
                                                    : response.error) +
                            ")";
         log::line("lounge: code -> %ld %s", response.status, status.code.c_str());
+        // The status alone ("403") never said why; YouTube's own words do.
+        if (!response.http_ok() && !response.body.empty())
+            log::line("lounge: code refused: %s", lounge_refusal_excerpt(response.body).c_str());
+        return response.status;
+    }
+
+    // A code refused with 403 for a screen id kept from an earlier run: the
+    // id may be one YouTube no longer accepts, and keeping it would refuse
+    // every code from now on. A new id costs only the phones linked to the
+    // old one, which could not have been linked again anyway. True when a
+    // new id and its token are in hand.
+    bool renew_screen()
+    {
+        if (!screen_from_file)
+            return false;
+        log::line("lounge: code refused for the saved screen id; asking for a new one");
+        const std::string old_id = screen_id;
+        screen_id.clear();
+        if (!load_ids(false))
+        {
+            screen_id = old_id; // no new id: keep the old one and its link
+            screen_from_file = true;
+            return false;
+        }
+        // The new id is saved; without its token the next round fetches one.
+        return fetch_token();
     }
 
     // ---- the session ----
@@ -561,8 +597,8 @@ struct Lounge::Impl
                     code = want_code;
                     want_code = false;
                 }
-                if (code)
-                    fetch_code();
+                if (code && fetch_code() == 403 && renew_screen())
+                    (void)fetch_code();
                 if (bind())
                 {
                     const auto bound = std::chrono::steady_clock::now();

@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace yt
@@ -23,6 +25,11 @@ namespace yt
 // Takes the complete "length\n<json>" pieces off the front of a lounge
 // stream (lengths count UTF-16 units) and leaves a partial one in buffer.
 std::vector<std::string> take_lounge_chunks(std::string &buffer);
+
+// What YouTube said when it refused a lounge request, fit for one yt.log
+// line: printable ASCII only, runs of whitespace as one space, at most
+// max_chars (an HTML error page is cut, not dumped).
+std::string lounge_refusal_excerpt(std::string_view body, std::size_t max_chars = 160);
 
 class Lounge
 {

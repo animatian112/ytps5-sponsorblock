@@ -9,6 +9,30 @@
 namespace yt
 {
 
+std::string lounge_refusal_excerpt(std::string_view body, std::size_t max_chars)
+{
+    std::string out;
+    bool space = false;
+    for (const char ch : body)
+    {
+        if (out.size() >= max_chars)
+            break;
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r')
+        {
+            space = !out.empty();
+            continue;
+        }
+        if (byte < 0x20 || byte > 0x7e)
+            continue; // control bytes and UTF-8 would garble the log line
+        if (space && out.size() + 1 < max_chars)
+            out += ' ';
+        space = false;
+        out += ch;
+    }
+    return out;
+}
+
 std::vector<std::string> take_lounge_chunks(std::string &buffer)
 {
     std::vector<std::string> chunks;
