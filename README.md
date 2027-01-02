@@ -46,6 +46,7 @@ The app checks for a newer release on startup and can download and install it it
 | Circle | Back / leave the player |
 | L1 / R1 | Switch section; skip ±10 s in the player |
 | L2 / R2 | Page through the grid |
+| Right stick up / down | Video volume in the player (the app's own; the TV keeps its volume) |
 | Left (at the left edge) | Focus the sidebar |
 | Touchpad | Focus or collapse the sidebar |
 | Square | Pin the sidebar open; on the login screen: new code |

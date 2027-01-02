@@ -290,6 +290,35 @@ TEST_F(ComponentsOverlays, ToastsCountDownStayOrAreDismissed)
     EXPECT_TRUE(toasts.empty());
 }
 
+TEST_F(ComponentsOverlays, AReplacedToastIsRewrittenInPlaceAndChimesOnce)
+{
+    ToastStack toasts;
+    toasts.style.duration = 1.0f;
+    feedback_.clear();
+    // Stepping a value: every step after the first rewrites the same toast.
+    int id = toasts.replace(0, StatusKind::info, "Video volume", "90%", 1.0f);
+    run(toasts, 0.1f);
+    for (int i = 0; i < 5; ++i)
+    {
+        run(toasts, 0.5f); // each step comes before the toast would have gone
+        EXPECT_EQ(toasts.replace(id, StatusKind::info, "Video volume", "80%", 1.0f), id);
+        EXPECT_NEAR(toasts.remaining(id), 1.0f, 0.001f);
+    }
+    EXPECT_EQ(toasts.visible_count(), 1);
+    EXPECT_EQ(count(Cue::notify), 1);
+
+    // Still waiting in the queue: rewritten there.
+    const int waiting = toasts.push(StatusKind::info, "Later");
+    toasts.style.max_visible = 1;
+    EXPECT_EQ(toasts.replace(waiting, StatusKind::info, "Later still"), waiting);
+    EXPECT_EQ(toasts.queued_count(), 1);
+
+    // Gone: a new toast.
+    run(toasts, 6.0f);
+    EXPECT_TRUE(toasts.empty());
+    EXPECT_NE(toasts.replace(id, StatusKind::info, "Muted"), id);
+}
+
 TEST_F(ComponentsOverlays, TooltipFlipsAndSlidesToStayOnScreen)
 {
     Tooltip tip;

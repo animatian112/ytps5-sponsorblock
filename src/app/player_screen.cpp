@@ -1068,6 +1068,8 @@ void PlayerScreen::update(const InputFrame &input, float dt, ui::Feedback &feedb
         feedback.play(audio::Cue::select);
     }
 
+    update_volume(input, dt, feedback);
+
     bool back_used = false;
     // Shorts: a tall video with the controls away is a vertical feed, Down
     // the next Short and Up the one before (the controls come with X or
@@ -1679,6 +1681,34 @@ void PlayerScreen::follow_section()
         section_more_asked_ = true;
         context_.service.request_more(kind);
     }
+}
+
+void PlayerScreen::update_volume(const InputFrame &input, float dt, ui::Feedback &feedback)
+{
+    // Nothing else in the player reads the right stick, so it works whether
+    // the controls are up or not, like the TV remote's volume would. It sets
+    // the app's own video volume: the TV's is out of the app's reach.
+    const int step = volume_stick_.step(-input.stick2_y, dt); // up is negative
+    if (step == 0 || player_ == nullptr)
+        return;
+    int &volume = context_.settings.video_volume;
+    const int next = std::clamp(volume + step, 0, 10);
+    if (next == volume)
+    {
+        // At the top or the bottom: say so once, not on every repeat.
+        if (!volume_stick_.repeating())
+            feedback.play(audio::Cue::error);
+        return;
+    }
+    volume = next;
+    // main.cpp applies the gain with a short glide, and the settings file is
+    // written a moment after the last step rather than on each one.
+    context_.settings_changed = true;
+    feedback.play(audio::Cue::slider);
+    // One toast for the whole adjustment, rewritten on each step.
+    volume_toast_ = context_.toasts.replace(
+        volume_toast_, ui::StatusKind::info, volume == 0 ? "Muted" : "Video volume",
+        volume == 0 ? std::string() : std::to_string(volume * 10) + "%", 1.5f);
 }
 
 void PlayerScreen::update_remote()

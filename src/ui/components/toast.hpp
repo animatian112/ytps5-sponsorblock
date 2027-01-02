@@ -75,6 +75,12 @@ class ToastStack
     // Queues a toast and returns its id. seconds 0 uses style.duration; a
     // negative value keeps it until dismiss().
     int push(StatusKind kind, std::string title, std::string body = {}, float seconds = 0.0f);
+    // Rewrites toast `id` and starts its time again while it is on screen or
+    // waiting; once it is leaving or gone, pushes a new one instead. Returns
+    // the id to keep. A value that changes in steps (a volume) then reads as
+    // one toast, not a stack of them each chiming on its way in.
+    int replace(int id, StatusKind kind, std::string title, std::string body = {},
+                float seconds = 0.0f);
     // Sends one toast away now (or drops it from the queue).
     void dismiss(int id);
     // Sends every toast away and empties the queue; `now` skips the exits.

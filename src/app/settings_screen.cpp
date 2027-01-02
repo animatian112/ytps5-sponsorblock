@@ -346,6 +346,9 @@ SettingsScreen::SettingsScreen(Context &context) : context_(context)
               {"100% (off)", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%",
                "0% (screen off)"},
               "Darkens the video; at 0% only the sound plays on");
+    add_steps(player, "Video volume", &S::video_volume, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+              {"Muted", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"},
+              "The right stick sets it too while a video plays: up louder, down quieter");
     add_flag(player, "Exit from the player: double back", &S::player_double_back,
              "Circle twice to leave a video, so a stray press does not end it");
     player.add_header("Player buttons");
