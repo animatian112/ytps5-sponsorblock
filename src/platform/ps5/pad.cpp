@@ -121,6 +121,88 @@ extern "C"
 namespace
 {
 
+// Every button bit the app knows, from a controller or a remote. kPlayPause is
+// the app's own and no source sends it, so seeing it would be news as well.
+constexpr std::uint32_t kKnownButtons =
+    hui::pad_bits::kL3 | hui::pad_bits::kR3 | hui::pad_bits::kOptions | hui::pad_bits::kUp |
+    hui::pad_bits::kRight | hui::pad_bits::kDown | hui::pad_bits::kLeft | hui::pad_bits::kL2 |
+    hui::pad_bits::kR2 | hui::pad_bits::kL1 | hui::pad_bits::kR1 | hui::pad_bits::kTriangle |
+    hui::pad_bits::kCircle | hui::pad_bits::kCross | hui::pad_bits::kSquare |
+    hui::pad_bits::kTouchpad | hui::pad_bits::kIntercepted;
+
+// What an input source sent that nothing maps, one yt.log line per new
+// pattern. A Bluetooth keyboard - the profile universal remotes such as
+// Harmony and Sofabaton use to drive the console - has no known layout here
+// yet, and there is no console with one to ask. These lines are how a report
+// can say which codes its keys send, or, when none appear, that its keys never
+// reach scePad at all.
+class UnmappedInputLog
+{
+  public:
+    // buttons_too: also report button bits the app does not know. Off for the
+    // controller's port, whose spare bits are the DualSense's own business.
+    void note(int user, int port, const RawPadSample &sample, bool buttons_too)
+    {
+        const std::uint8_t key = sample.remote_keys[kRemoteKeyIndex];
+        const bool unmapped_key = key != 0 && hui::remote_key_bits(key) == 0;
+        const std::uint32_t unknown = buttons_too ? sample.buttons & ~kKnownButtons : 0;
+        if (!unmapped_key && unknown == 0)
+            return;
+        // Not the other key bytes: if one of them counts or carries a
+        // timestamp, every sample would be a new pattern and fill the cap.
+        const std::uint64_t pattern = (static_cast<std::uint64_t>(port & 0xff) << 56) |
+                                      (static_cast<std::uint64_t>(user & 0xff) << 48) |
+                                      (static_cast<std::uint64_t>(unmapped_key ? key : 0) << 32) |
+                                      unknown;
+        for (std::size_t i = 0; i < count_; ++i)
+        {
+            if (seen_[i] == pattern)
+                return;
+        }
+        if (count_ == kMaxPatterns)
+        {
+            if (!full_logged_)
+                yt::log::line("remote: more unmapped input; no more is logged this run");
+            full_logged_ = true;
+            return;
+        }
+        seen_[count_++] = pattern;
+        // All fifteen key bytes go in the line, so a keyboard that puts its
+        // code somewhere other than 0x6c still shows where.
+        char bytes[sizeof sample.remote_keys * 2 + 1];
+        static constexpr char kHex[] = "0123456789abcdef";
+        for (std::size_t i = 0; i < sizeof sample.remote_keys; ++i)
+        {
+            bytes[i * 2] = kHex[sample.remote_keys[i] >> 4];
+            bytes[i * 2 + 1] = kHex[sample.remote_keys[i] & 0x0f];
+        }
+        bytes[sizeof bytes - 1] = '\0';
+        yt::log::line("remote: unmapped input user=0x%x port=%d key=%u buttons=0x%08x "
+                      "unknown=0x%08x bytes=%s",
+                      static_cast<unsigned>(user), port, static_cast<unsigned>(key),
+                      static_cast<unsigned>(sample.buttons), static_cast<unsigned>(unknown), bytes);
+    }
+
+    void clear()
+    {
+        count_ = 0;
+        full_logged_ = false;
+    }
+
+  private:
+    static constexpr std::size_t kMaxPatterns = 32;
+    std::uint64_t seen_[kMaxPatterns]{};
+    std::size_t count_ = 0;
+    bool full_logged_ = false;
+};
+
+// One Pad per app, as last_sample() above assumes.
+UnmappedInputLog &unmapped_input()
+{
+    static UnmappedInputLog log;
+    return log;
+}
+
 // A remote's sample as pad bits: its button word plus its key byte.
 std::uint32_t remote_bits(const RawPadSample &sample, bool system_has_screen)
 {
@@ -323,6 +405,7 @@ void Pad::read_remote(RemoteSource &source, bool system_screen, std::uint32_t *t
     }
     for (int i = 0; i < count; ++i)
     {
+        unmapped_input().note(source.user, source.port, samples[i], true);
         const std::uint32_t bits = remote_bits(samples[i], system_screen);
         source.ignore &= bits; // forgiven one key at a time, once it reads up
         const std::uint32_t value = bits & ~source.ignore;
@@ -392,6 +475,7 @@ void Pad::close()
     }
     last_remote_held_ = 0;
     frame_ = 0;
+    unmapped_input().clear();
     if (owns_user_service_)
         sceUserServiceTerminate();
     owns_user_service_ = false;
@@ -416,6 +500,11 @@ std::size_t Pad::read(std::span<PadSample> out)
     int count = handle_ >= 0 ? scePadRead(handle_, raw, limit) : 0;
     if (count < 0 || count > limit)
         count = 0;
+    // A remote or keyboard paired with no controller can land on this port
+    // too. Only its key byte is looked at: a DualSense is not known to set it,
+    // and if one does, the cap keeps that to a few lines.
+    for (int i = 0; i < count; ++i)
+        unmapped_input().note(user_, kPortStandard, raw[i], false);
 
     // Remote buttons merge in as held state, so the other device's sample in
     // between never reads as a release. Each source keeps its own level.
