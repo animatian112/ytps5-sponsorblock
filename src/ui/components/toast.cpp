@@ -67,6 +67,37 @@ int ToastStack::push(StatusKind kind, std::string title, std::string body, float
     return queue_.back().id;
 }
 
+int ToastStack::replace(int id, StatusKind kind, std::string title, std::string body, float seconds)
+{
+    const auto rewrite = [&](Toast &toast)
+    {
+        toast.kind = kind;
+        toast.title = std::move(title);
+        toast.body = std::move(body);
+        toast.seconds = seconds;
+    };
+    for (Toast &toast : shown_)
+    {
+        if (toast.id != id || toast.leaving)
+            continue;
+        rewrite(toast);
+        // update() fills in the default length only for a toast coming out
+        // of the queue.
+        if (toast.seconds == 0.0f)
+            toast.seconds = style.duration;
+        toast.left = toast.seconds;
+        return id;
+    }
+    for (Toast &toast : queue_)
+    {
+        if (toast.id != id)
+            continue;
+        rewrite(toast);
+        return id;
+    }
+    return push(kind, std::move(title), std::move(body), seconds);
+}
+
 void ToastStack::dismiss(int id)
 {
     for (Toast &toast : shown_)

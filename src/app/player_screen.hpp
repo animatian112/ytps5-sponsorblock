@@ -11,6 +11,7 @@
 #include "app/player_chrome.hpp"
 #include "app/screen.hpp"
 #include "app/stats_overlay.hpp"
+#include "core/stick_step.hpp"
 #include "gfx/video_upload.hpp"
 #include "yt/captions.hpp"
 #include "yt/player.hpp"
@@ -139,6 +140,10 @@ class PlayerScreen final : public Screen
     // Shorts: the last swipe (for the slide-in) and its direction.
     float shorts_swipe_s_ = -10.0f;
     bool shorts_swipe_down_ = true;
+    // The right stick's up and down: the video's volume (Settings' 0..10).
+    StickStep volume_stick_;
+    int volume_toast_ = 0; // the toast showing the level, replaced on each step
+    void update_volume(const InputFrame &input, float dt, ui::Feedback &feedback);
     bool next_short(yt::FeedItem *out) const;
     bool shorts_view() const
     {
