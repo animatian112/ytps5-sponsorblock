@@ -260,7 +260,8 @@ TEST(Pad, PlayPauseAndTransportKeysArrive)
         unsigned key;
         std::uint32_t bit;
     } keys[] = {{45, bits::kPlayPause}, {22, bits::kPlayPause}, {26, bits::kPlayPause},
-                {15, bits::kCircle},    {23, bits::kL1},        {24, bits::kR1}};
+                {15, bits::kCircle},    {18, bits::kSquare},    {27, bits::kSquare},
+                {23, bits::kL1},        {24, bits::kR1}};
     for (const auto &entry : keys)
     {
         reset();
@@ -447,6 +448,68 @@ TEST(Pad, AConsoleWithNoRemoteKeepsWorkingAndStopsAsking)
     g_standard.queue.push_back(make_sample(bits::kCross));
     const std::size_t count = pad.read(out);
     EXPECT_NE(last_buttons(out, count) & bits::kCross, 0u);
+    pad.close();
+}
+
+TEST(Pad, TheRemotesMenuButtonDoesNotQuitTheApp)
+{
+    // It arrives as Options in the button word as well as a key code, and
+    // Options leaves the app - no remote key may do that.
+    reset();
+    g_standard.available = true;
+    g_system16.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    std::vector<PadSample> out(64);
+    g_system16.queue.push_back(make_sample(bits::kOptions));
+    std::size_t count = pad.read(out);
+    EXPECT_NE(last_buttons(out, count) & bits::kSquare, 0u);
+    EXPECT_EQ(last_buttons(out, count) & bits::kOptions, 0u);
+    g_system16.queue.push_back(make_sample(0));
+    pad.read(out);
+
+    // The controller's own Options is untouched and still leaves the app.
+    g_standard.queue.push_back(make_sample(bits::kOptions));
+    count = pad.read(out);
+    EXPECT_NE(last_buttons(out, count) & bits::kOptions, 0u);
+    EXPECT_EQ(last_buttons(out, count) & bits::kSquare, 0u);
+    pad.close();
+}
+
+TEST(Pad, AStandardPortRemotesMenuDoesNotQuitTheApp)
+{
+    // With no controller paired the remote is the pad on the standard port, so
+    // its Options arrives where no remote source can filter it.
+    reset();
+    g_standard.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    std::vector<PadSample> out(64);
+    // A key code on that port is what says it is a remote.
+    g_standard.queue.push_back(make_sample(0, 13)); // OK
+    pad.read(out);
+    g_standard.queue.push_back(make_sample(0));
+    pad.read(out);
+
+    g_standard.queue.push_back(make_sample(bits::kOptions, 18)); // menu
+    const std::size_t count = pad.read(out);
+    EXPECT_NE(last_buttons(out, count) & bits::kSquare, 0u);
+    EXPECT_EQ(last_buttons(out, count) & bits::kOptions, 0u);
+    pad.close();
+}
+
+TEST(Pad, AControllerOnTheStandardPortStillQuitsOnOptions)
+{
+    // A DualSense sends no key code, so nothing takes its Options away.
+    reset();
+    g_standard.available = true;
+    hui::ps5::Pad pad;
+    ASSERT_TRUE(pad.open());
+    std::vector<PadSample> out(64);
+    g_standard.queue.push_back(make_sample(bits::kOptions));
+    const std::size_t count = pad.read(out);
+    EXPECT_NE(last_buttons(out, count) & bits::kOptions, 0u);
+    EXPECT_EQ(last_buttons(out, count) & bits::kSquare, 0u);
     pad.close();
 }
 } // namespace

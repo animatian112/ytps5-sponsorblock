@@ -150,6 +150,8 @@ TEST(Input, RemoteKeyCodesMapToPadBits)
 {
     EXPECT_EQ(hui::remote_key_bits(13), bits::kCross);  // OK
     EXPECT_EQ(hui::remote_key_bits(15), bits::kCircle); // back
+    EXPECT_EQ(hui::remote_key_bits(18), bits::kSquare); // menu
+    EXPECT_EQ(hui::remote_key_bits(27), bits::kSquare); // context menu
     EXPECT_EQ(hui::remote_key_bits(22), bits::kPlayPause);
     EXPECT_EQ(hui::remote_key_bits(26), bits::kPlayPause);
     EXPECT_EQ(hui::remote_key_bits(45), bits::kPlayPause);
@@ -161,8 +163,8 @@ TEST(Input, UnmappedRemoteKeysAreIgnored)
 {
     // 0 is what the remote sends while no key is down.
     EXPECT_EQ(hui::remote_key_bits(0), 0u);
-    const unsigned unmapped[] = {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,  14, 16,
-                                 17, 18, 19, 20, 21, 25, 27, 28, 29, 30, 31, 32,  33, 34,
+    const unsigned unmapped[] = {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,  14,
+                                 16, 17, 19, 20, 21, 25, 28, 29, 30, 31, 32, 33,  34,
                                  35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 46, 200, 255};
     for (unsigned key : unmapped)
         EXPECT_EQ(hui::remote_key_bits(static_cast<std::uint8_t>(key)), 0u) << "key " << key;
