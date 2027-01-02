@@ -31,6 +31,8 @@ constexpr float kBottomRowY = 936.0f;
 constexpr float kButtonRadius = 42.0f; // the grey circle behind the focused icon
 constexpr float kButtonPitch = 116.0f;
 constexpr float kQuarter = 1.5707963f;
+constexpr float kHalfTurn = 3.1415927f;
+constexpr float kTailTilt = 0.45f; // the lean on the speech bubble's tail
 
 const gfx::Color kInk = gfx::Color::rgb(0xffffff);
 const gfx::Color kMuted = gfx::Color::rgb(0xc8c8c8);
@@ -761,10 +763,12 @@ void PlayerChrome::draw_icon(gfx::DrawList &list, const ui::Fonts &fonts, Button
         triangle(list, cx + 18.0f, cy - 4.0f, 14.0f, 1.0f, ink);
         break;
     case Button::comments: // a speech bubble
-        list.rounded_rect({cx - 20.0f, cy - 16.0f, 40.0f, 26.0f}, 6.0f, ink);
-        triangle(list, cx - 8.0f, cy + 14.0f, 10.0f, 1.0f, ink);
+        list.rounded_rect({cx - 20.0f, cy - 18.0f, 40.0f, 26.0f}, 6.0f, ink);
+        // Turned past the half turn and sunk in, so the slanted base hides
+        // inside the bubble and only the leaning point shows below it.
+        list.triangle({cx - 14.0f, cy + 3.0f, 14.0f, 12.0f}, ink, 0.0f, kHalfTurn + kTailTilt);
         for (int i = 0; i < 2; ++i)
-            list.rounded_rect({cx - 12.0f, cy - 9.0f + static_cast<float>(i) * 9.0f, 24.0f, 3.0f},
+            list.rounded_rect({cx - 12.0f, cy - 11.0f + static_cast<float>(i) * 9.0f, 24.0f, 3.0f},
                               1.0f, gfx::Color::rgb(0x202020));
         break;
     case Button::sleep: // a moon
